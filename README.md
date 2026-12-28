@@ -6,7 +6,7 @@ FMHY、Awesome Lists、油猴脚本社区、免费开发资源……有价值的
 
 **Resource Radar 把精选资源入口汇总进本地索引，再通过 MCP 交给你的 AI Agent 搜索。** 不用反复翻收藏夹，也不用挨个网站碰运气。
 
-[English](README.en.md) · [快速开始](#快速开始) · [接入 MCP](#接入-mcp) · [后续计划](#接下来做什么)
+[English](README.en.md) · [在线站点](https://dabaoagent.github.io/AlanBP/) · [快速开始](#快速开始) · [接入 MCP](#接入-mcp) · [后续计划](#接下来做什么)
 
 ![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-3776AB?logo=python&logoColor=white)
 ![MCP](https://img.shields.io/badge/MCP-stdio-333333)
@@ -37,9 +37,9 @@ FMHY、Awesome Lists、油猴脚本社区、免费开发资源……有价值的
 
 `你的问题 → 多源资源索引 → 关键词检索与 URL 去重 → 来源追溯 → MCP / Agent`
 
-当前版本使用 **SQLite + FTS5**，具备本地全文搜索、中文二元切分召回、来源 / 分类 / 状态过滤、按星标 / 来源数 / 最近出现排序、同链接多源聚合去重、断链探活与同步记录。核心目录下载后保存在本机，可以重复检索。
+当前版本使用 **SQLite + FTS5**，具备本地全文搜索、中文二元切分召回、来源 / 分类 / 状态过滤、按星标 / 来源数 / 最近出现排序、同链接多源聚合去重、断链探活（附超时 / 域名 / HTTP 原因）与同步记录。核心目录下载后保存在本机，可以重复检索。
 
-**最新本地实测（2026-12-28）：28 个目录 / 源、58,955 条去重资源（60,756 条来源记录）。** 这是一次同步结果，不是实时更新的资源总量。
+**最新本地实测（2026-12-28 真实 sync）：28 个目录 / 源、59,018 条去重资源（60,819 条来源记录）；19 个分类中 `other` 仅 758 条（1.3%）。** 这是一次同步结果，不是实时更新的资源总量。
 
 例如查询 **Ollama**，能看到它同时出现在 FMHY 和 Awesome Selfhosted；查询 **YouTube** 用户脚本，也能从 Awesome Userscripts 索引中发现相关项目。
 
@@ -48,8 +48,8 @@ FMHY、Awesome Lists、油猴脚本社区、免费开发资源……有价值的
 需要 Python 3.11+ 和 Git。以下是 Windows PowerShell 示例：
 
 ```powershell
-git clone https://github.com/lite-milkfrog/resource-radar.git
-cd resource-radar
+git clone https://github.com/DaBaoAgent/AlanBP.git
+cd AlanBP
 
 py -3 -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -e .
@@ -65,6 +65,17 @@ $env:RESOURCE_RADAR_DB = (Join-Path (Get-Location) 'data\index.sqlite3')
 ```powershell
 .\.venv\Scripts\resource-radar.exe status
 .\.venv\Scripts\python.exe -m unittest discover -s tests -v
+```
+
+数据质量维护命令（均可重复、增量执行）：
+
+```powershell
+# 按最新关键词规则重分类 other 条目（sync 后也会自动执行）
+.\.venv\Scripts\resource-radar.exe reclassify
+# 批量补全 GitHub Stars / 协议 / 最近提交；设置 GITHUB_TOKEN 可把限速从 60 次/小时提升到 5,000 次/小时
+.\.venv\Scripts\resource-radar.exe enrich --limit 1500 --workers 4
+# 滚动探活；unknown 会记录 check_reason（timeout / dns / connection / http_403 / http_5xx 等）
+.\.venv\Scripts\resource-radar.exe check --limit 1500 --workers 12 --timeout 8
 ```
 
 没有设置 `RESOURCE_RADAR_DB` 时，默认使用本机用户目录中的 `ResourceRadar/index.sqlite3`；首次搜索之前需要执行一次 `sync`。
@@ -94,7 +105,9 @@ $env:RESOURCE_RADAR_DB = (Join-Path (Get-Location) 'data\index.sqlite3')
 
 `dist/` 已加入 `.gitignore`，不会提交进仓库；站点只展示标题、链接、摘要与出处。
 
-**GitHub Pages**：仓库自带 `.github/workflows/pages.yml`，推送到 `main` 或手动触发后会自动同步、构建静态站并部署到 Pages（需在仓库 Settings → Pages 把 Source 设为 GitHub Actions）。工作流里没有本地数据，因此每次部署都会先跑一遍 `sync`。
+**GitHub Pages**：线上站点 <https://dabaoagent.github.io/AlanBP/>（仓库 `DaBaoAgent/AlanBP`）。仓库自带 `.github/workflows/pages.yml`，推送到 `main` 或手动触发后会自动跑测试 → `sync --enrich 1500` → `build-site` → 部署到 Pages（需在仓库 Settings → Pages 把 Source 设为 GitHub Actions）。工作流里没有本地数据，因此每次部署都会先跑一遍 `sync`。另一个 `.github/workflows/sync.yml` 每天定时执行 `sync --enrich 1000` 和滚动探活 `check --limit 1500`，并上传报告 artifact。
+
+列表与搜索默认对 `status=dead` 的疑似失效链接降权，并在卡片上标注「可访问 / 未检查 / 疑似失效」；详情页同时显示最近一次检查的时间与原因。
 
 **自托管**：把 `dist/` 放到任意静态服务器（Nginx、Caddy、对象存储、内网文件服务器）即可，不需要 Python 常驻进程。
 
@@ -170,16 +183,16 @@ curl "http://127.0.0.1:8765/api/stats"
 | `inspect_resource` | 查看资源详情与原始出处 |
 | `inspect_script` | 读取 Greasy Fork 脚本元数据并检查静态风险线索 |
 | `compare_resources` | 并排对比已索引资源的已知信息 |
-| `sync_sources` | 更新指定资源目录 |
+| `sync_sources` | 更新指定资源目录（自动重分类，可选 GitHub 元数据富化） |
 | `source_status` | 查看资源数量、更新时间和同步错误 |
-| `check_resources` | 对索引链接做限速探活，写回 ok / dead / unknown |
+| `check_resources` | 对索引链接做限速探活，写回 ok / dead / unknown 与检查原因 |
 
 Greasy Fork 的实时 API 在部分网络会返回 403；此时会返回上次成功查询的本地缓存（附带缓存时间与降级说明），没有缓存时再回退到本地脚本索引（ScriptCat / OpenUserJS / GitHub 脚本仓库 / Awesome Userscripts）。
 
 ## 接下来做什么？
 
-- **把站点和 API 放到公网**：在仓库 Settings → Pages 启用 GitHub Actions 部署，或把 `dist/` 与 `serve` / `mcp-http` 挂到自己的反向代理后面。
-- **把探活跑全**：每日滚动检查更多链接，覆盖全部索引。
+- **把元数据铺全**：在 CI 中用 `GITHUB_TOKEN` 持续 `enrich`，提高 GitHub Stars / 协议 / 最近提交覆盖率。
+- **把探活跑全**：每日滚动检查覆盖全部索引，并区分超时、DNS 与明确失败。
 - **搜索更聪明**：继续优化中文检索、同义词与多源升权。
 - **接进日常工作流**：完成 WAC 实机注册和端到端调用验收。
 

@@ -45,7 +45,7 @@ from .parsers import (
 )
 
 DEFAULT_DB = Path(os.environ["RESOURCE_RADAR_DB"]) if os.environ.get("RESOURCE_RADAR_DB") else (Path(os.environ.get("LOCALAPPDATA") or os.environ.get("USERPROFILE") or os.getcwd()) / "ResourceRadar" / "index.sqlite3")
-USER_AGENT = "ResourceRadar/0.1 (+https://github.com/lite-milkfrog/resource-radar; metadata indexing)"
+USER_AGENT = "ResourceRadar/0.1 (+https://github.com/DaBaoAgent/AlanBP; metadata indexing)"
 SOURCES = {
     "fmhy": "https://fmhy.net/single-page.md",
     "awesome": "https://raw.githubusercontent.com/sindresorhus/awesome/main/readme.md",
@@ -147,6 +147,7 @@ RESOURCE_COLUMNS = {
     "license": "TEXT NOT NULL DEFAULT ''",
     "last_commit": "TEXT NOT NULL DEFAULT ''",
     "source_count": "INTEGER NOT NULL DEFAULT 0",
+    "check_reason": "TEXT NOT NULL DEFAULT ''",
 }
 OCCURRENCE_COLUMNS = {
     "section": "TEXT NOT NULL DEFAULT ''",
@@ -190,7 +191,7 @@ def fetch_text(url: str, max_bytes: int = MAX_DOWNLOAD, timeout: int = 40) -> st
     return fetch_bytes(url, max_bytes=max_bytes, timeout=timeout).decode("utf-8-sig", errors="replace")
 
 
-CHECK_UA = "Mozilla/5.0 (compatible; ResourceRadarBot/0.1; +https://github.com/lite-milkfrog/resource-radar; link health check)"
+CHECK_UA = "Mozilla/5.0 (compatible; ResourceRadarBot/0.1; +https://github.com/DaBaoAgent/AlanBP; link health check)"
 SYNONYMS = {
     "ollama": ("本地大模型", "local llm"),
     "本地大模型": ("ollama", "llm"),
@@ -222,26 +223,53 @@ def classify_http_status(code) -> str:
     return "unknown"
 
 
+def http_reason(code) -> str:
+    if code is None:
+        return "no_response"
+    if 100 <= code < 600:
+        return f"http_{code}"
+    return "http_other"
+
+
+def _exception_reason(exc: Exception) -> str:
+    if isinstance(exc, requests.Timeout):
+        return "timeout"
+    if isinstance(exc, requests.exceptions.SSLError):
+        return "tls"
+    if isinstance(exc, requests.exceptions.TooManyRedirects):
+        return "redirect_loop"
+    if isinstance(exc, requests.exceptions.InvalidURL):
+        return "invalid_url"
+    if isinstance(exc, requests.ConnectionError):
+        text = str(exc).lower()
+        if any(word in text for word in ("name or service not known", "failed to resolve", "getaddrinfo", "nodename nor servname", "name resolution")):
+            return "dns"
+        return "connection"
+    return "request_failed"
+
+
 def probe_url(url: str, timeout: float = 8.0, session: requests.Session | None = None):
-    """HEAD then GET probe. Returns (status, http_code). Never raises."""
+    """HEAD then GET probe. Returns (status, http_code, reason). Never raises."""
     sess = session or requests.Session()
     headers = {"User-Agent": CHECK_UA, "Accept": "*/*"}
     code = None
+    reason = "no_response"
     try:
         response = sess.request("HEAD", url, timeout=timeout, headers=headers, allow_redirects=True)
         code = response.status_code
         response.close()
         if 200 <= code < 400:
-            return "ok", code
-    except requests.RequestException:
-        pass
+            return "ok", code, http_reason(code)
+    except requests.RequestException as exc:
+        reason = _exception_reason(exc)
     try:
         response = sess.request("GET", url, timeout=timeout, headers=headers, allow_redirects=True, stream=True)
         code = response.status_code
         response.close()
-    except requests.RequestException:
-        return "unknown", code
-    return classify_http_status(code), code
+    except requests.RequestException as exc:
+        return "unknown", code, (_exception_reason(exc) if code is None else http_reason(code))
+    status = classify_http_status(code)
+    return status, code, http_reason(code)
 
 
 def _query_terms(query: str) -> list[str]:
@@ -386,21 +414,22 @@ class Catalog:
         rid = hashlib.sha256(url.encode()).hexdigest()[:24]
         source = (item.get("source") or "unknown")[:80]
         section = clean_section(item.get("section") or item.get("category") or "")[:160]
-        category = item.get("category") or classify(section, source)
         title = (item.get("title") or "").strip()[:160] or urlsplit(url).hostname or url
         desc = (item.get("description") or "").strip()[:240]
+        category = item.get("category") or classify(section, source, title, desc)
         free_tier = (item.get("free_tier") or "").strip()[:240]
         requires_card = item.get("requires_card")
         status = (item.get("status") or "unknown")[:16]
+        check_reason = (item.get("check_reason") or "")[:40]
         checked_at = item.get("checked_at")
         stars = item.get("github_stars")
         license_name = (item.get("license") or "").strip()[:80]
         last_commit = (item.get("last_commit") or "").strip()[:20]
         raw_title = (item.get("raw_title") or title)[:160]
         self.db.execute("""INSERT INTO resources(
-                id,url,title,description,category,free_tier,requires_card,status,checked_at,
+                id,url,title,description,category,free_tier,requires_card,status,checked_at,check_reason,
                 github_stars,license,last_commit,source_count,first_seen,last_seen)
-            VALUES(?,?,?,?,?,?,?,?,?,?,?,?,0,?,?)
+            VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,0,?,?)
             ON CONFLICT(url) DO UPDATE SET
                 last_seen=excluded.last_seen,
                 description=CASE WHEN length(resources.description)>length(excluded.description)
@@ -411,10 +440,12 @@ class Catalog:
                 requires_card=COALESCE(excluded.requires_card, resources.requires_card),
                 status=CASE WHEN excluded.status!='unknown' THEN excluded.status ELSE resources.status END,
                 checked_at=COALESCE(excluded.checked_at, resources.checked_at),
+                check_reason=CASE WHEN excluded.status!='unknown' AND excluded.check_reason!=''
+                    THEN excluded.check_reason ELSE resources.check_reason END,
                 github_stars=COALESCE(excluded.github_stars, resources.github_stars),
                 license=CASE WHEN excluded.license!='' THEN excluded.license ELSE resources.license END,
                 last_commit=CASE WHEN excluded.last_commit!='' THEN excluded.last_commit ELSE resources.last_commit END""",
-            (rid, url, title, desc, category, free_tier, requires_card, status, checked_at,
+            (rid, url, title, desc, category, free_tier, requires_card, status, checked_at, check_reason,
              stars, license_name, last_commit, stamp, stamp))
         self.db.execute("""INSERT INTO occurrences(resource_id,source,origin,section,raw_title)
             VALUES(?,?,?,?,?)
@@ -591,56 +622,147 @@ class Catalog:
                     self.db.execute("""INSERT INTO source_runs(source,error) VALUES(?,?)
                         ON CONFLICT(source) DO UPDATE SET error=excluded.error""", (name, error))
                 result.append({"source": name, "error": error, "preserved_existing": True})
+        self.reclassify()
         return result
 
-    def enrich_github(self, limit: int = 200, token: str | None = None, timeout: int = 15) -> dict:
-        """Fill github_stars/license/last_commit for unenriched GitHub repo links (bounded)."""
+    NON_REPO_GITHUB_PATHS = {
+        "topics", "search", "orgs", "users", "sponsors", "marketplace", "settings", "features",
+        "explore", "collections", "trending", "apps", "enterprise", "login", "signup", "about",
+        "pricing", "readme", "notifications", "new", "issues", "pulls", "codespaces", "copilot",
+    }
+
+    @classmethod
+    def github_repo_of(cls, url: str) -> str:
+        parts = [p for p in urlsplit(url).path.split("/") if p]
+        if len(parts) < 2 or parts[0].lower() in cls.NON_REPO_GITHUB_PATHS:
+            return ""
+        repo = f"{parts[0]}/{parts[1].removesuffix('.git')}"
+        if not re.match(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$", repo):
+            return ""
+        return repo
+
+    def enrich_github(self, limit: int = 200, token: str | None = None, timeout: int = 15,
+                      workers: int = 4) -> dict:
+        """Batch-fill github_stars/license/last_commit for unenriched GitHub repo links.
+
+        Incremental: only rows with github_stars IS NULL are considered, and rows sharing
+        the same repository are resolved with a single API call. Bounded by `limit` API
+        requests and resilient to rate limits (returns remaining quota / reset time).
+        """
         limit = max(0, min(int(limit or 0), 5000))
         if not limit:
             return {"attempted": 0, "updated": 0, "note": "disabled"}
         token = os.environ.get("GITHUB_TOKEN", "") if token is None else token
         rows = self.db.execute(
             "SELECT id, url FROM resources WHERE github_stars IS NULL AND url LIKE 'https://github.com/%' "
-            "ORDER BY last_seen DESC LIMIT ?", (limit,)).fetchall()
+            "ORDER BY last_seen DESC").fetchall()
+        repo_to_ids: dict[str, list[str]] = {}
+        for row in rows:
+            repo = self.github_repo_of(row["url"])
+            if repo:
+                repo_to_ids.setdefault(repo, []).append(row["id"])
+            if len(repo_to_ids) >= limit:
+                break
+        repos = list(repo_to_ids)[:limit]
+        if not repos:
+            return {"attempted": 0, "updated": 0, "repos": 0, "rate_limited": False}
         headers = {"User-Agent": USER_AGENT, "Accept": "application/vnd.github+json"}
         if token:
             headers["Authorization"] = f"Bearer {token}"
-        attempted = updated = 0
-        rate_limited = False
+        lock = threading.Lock()
+        stop = threading.Event()
+        state = {"remaining": None, "reset_at": None, "rate_limited": False, "failed": None}
+
+        def fetch(repo: str):
+            if stop.is_set():
+                return None
+            try:
+                response = requests.get(f"https://api.github.com/repos/{repo}", timeout=timeout, headers=headers)
+            except requests.RequestException as exc:
+                with lock:
+                    state["failed"] = f"{type(exc).__name__}: {str(exc)[:120]}"
+                return None
+            remaining = response.headers.get("x-ratelimit-remaining") if hasattr(response, "headers") else None
+            reset = response.headers.get("x-ratelimit-reset") if hasattr(response, "headers") else None
+            with lock:
+                if remaining is not None:
+                    try:
+                        state["remaining"] = int(remaining)
+                    except ValueError:
+                        pass
+                if reset is not None and reset != "":
+                    try:
+                        state["reset_at"] = int(reset)
+                    except ValueError:
+                        pass
+                if response.status_code in (403, 429):
+                    state["rate_limited"] = True
+                    stop.set()
+                    return None
+            if response.status_code != 200:
+                return repo, None
+            try:
+                data = response.json()
+            except ValueError:
+                return repo, None
+            if not isinstance(data, dict):
+                return repo, None
+            stars = data.get("stargazers_count")
+            license_name = ((data.get("license") or {}).get("spdx_id") or "").strip()
+            if license_name == "NOASSERTION":
+                license_name = ""
+            pushed = (data.get("pushed_at") or "")[:10]
+            return repo, (stars if isinstance(stars, int) else None, license_name, pushed)
+
+        workers = max(1, min(int(workers or 1), 8))
+        attempted = 0
+        updated = 0
+        resolved = 0
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            for outcome in pool.map(fetch, repos):
+                if outcome is None:
+                    continue
+                attempted += 1
+                repo, meta = outcome
+                if not meta:
+                    continue
+                stars, license_name, pushed = meta
+                resolved += 1
+                ids = repo_to_ids.get(repo, [])
+                with self.db:
+                    for rid in ids:
+                        cursor = self.db.execute("""UPDATE resources SET github_stars=COALESCE(?, github_stars),
+                            license=CASE WHEN ?!='' THEN ? ELSE license END,
+                            last_commit=CASE WHEN ?!='' THEN ? ELSE last_commit END WHERE id=?""",
+                            (stars, license_name, license_name, pushed, pushed, rid))
+                        updated += cursor.rowcount
+        summary = {"attempted": attempted, "repos_requested": len(repos), "repos_resolved": resolved,
+                   "updated": updated, "rate_limited": state["rate_limited"],
+                   "auth": bool(token)}
+        if state["remaining"] is not None:
+            summary["rate_limit_remaining"] = state["remaining"]
+        if state["reset_at"] is not None:
+            summary["rate_limit_reset"] = state["reset_at"]
+        if state["failed"]:
+            summary["error"] = state["failed"]
+        return summary
+
+    def reclassify(self) -> dict:
+        """Re-run the keyword taxonomy over existing rows currently in 'other' (and legacy empties)."""
+        rows = self.db.execute(
+            "SELECT r.id, r.title, r.description, COALESCE((SELECT section FROM occurrences o "
+            "WHERE o.resource_id=r.id AND o.section!='' ORDER BY o.source LIMIT 1),'') AS section, "
+            "COALESCE((SELECT source FROM occurrences o WHERE o.resource_id=r.id ORDER BY o.source LIMIT 1),'') AS source "
+            "FROM resources r WHERE r.category IN ('', 'other')").fetchall()
+        before = len(rows)
+        moved: dict[str, int] = {}
         with self.db:
             for row in rows:
-                parts = [p for p in urlsplit(row["url"]).path.split("/") if p]
-                if len(parts) < 2 or parts[0].lower() in {"topics", "search", "orgs", "users", "sponsors", "marketplace"}:
-                    continue
-                repo = f"{parts[0]}/{parts[1].removesuffix('.git')}"
-                attempted += 1
-                try:
-                    response = requests.get(f"https://api.github.com/repos/{repo}", timeout=timeout, headers=headers)
-                except requests.RequestException as exc:
-                    return {"attempted": attempted, "updated": updated, "error": f"{type(exc).__name__}: {str(exc)[:120]}"}
-                if response.status_code in (403, 429):
-                    rate_limited = True
-                    break
-                if response.status_code != 200:
-                    continue
-                try:
-                    data = response.json()
-                except ValueError:
-                    continue
-                if not isinstance(data, dict):
-                    continue
-                stars = data.get("stargazers_count")
-                license_name = ((data.get("license") or {}).get("spdx_id") or "").strip()
-                if license_name == "NOASSERTION":
-                    license_name = ""
-                pushed = (data.get("pushed_at") or "")[:10]
-                self.db.execute("""UPDATE resources SET github_stars=COALESCE(?, github_stars),
-                    license=CASE WHEN ?!='' THEN ? ELSE license END,
-                    last_commit=CASE WHEN ?!='' THEN ? ELSE last_commit END WHERE id=?""",
-                    (stars if isinstance(stars, int) else None, license_name, license_name,
-                     pushed, pushed, row["id"]))
-                updated += 1
-        return {"attempted": attempted, "updated": updated, "rate_limited": rate_limited}
+                new_category = classify(row["section"], row["source"], row["title"], row["description"] or "")
+                if new_category != "other":
+                    self.db.execute("UPDATE resources SET category=? WHERE id=?", (new_category, row["id"]))
+                    moved[new_category] = moved.get(new_category, 0) + 1
+        return {"scanned": before, "moved": sum(moved.values()), "by_category": moved}
 
     def count(self) -> int:
         return self.db.execute("SELECT count(*) FROM resources").fetchone()[0]
@@ -675,8 +797,13 @@ class Catalog:
                         next_slot[host] = now + delay
                         break
                 time.sleep(min(wait, 0.25))
-            status, code = probe_url(row["url"], timeout=timeout)
-            return row["id"], status, code
+            probed = probe_url(row["url"], timeout=timeout)
+            if len(probed) == 3:
+                status, code, reason = probed
+            else:
+                status, code = probed[:2]
+                reason = http_reason(code)
+            return row["id"], status, code, reason
 
         started = time.time()
         results = []
@@ -685,12 +812,16 @@ class Catalog:
                 results.append(result)
         stamp = int(time.time())
         counts = {"ok": 0, "dead": 0, "unknown": 0}
+        reasons: dict[str, int] = {}
         with self.db:
-            for rid, status, code in results:
+            for rid, status, code, reason in results:
                 counts[status] = counts.get(status, 0) + 1
-                self.db.execute("UPDATE resources SET status=?, checked_at=? WHERE id=?", (status, stamp, rid))
+                reasons[reason] = reasons.get(reason, 0) + 1
+                self.db.execute("UPDATE resources SET status=?, checked_at=?, check_reason=? WHERE id=?",
+                                (status, stamp, reason, rid))
         return {"checked": len(results), "ok": counts["ok"], "dead": counts["dead"],
-                "unknown": counts["unknown"], "elapsed_seconds": round(time.time() - started, 1),
+                "unknown": counts["unknown"], "reasons": dict(sorted(reasons.items(), key=lambda kv: -kv[1])),
+                "elapsed_seconds": round(time.time() - started, 1),
                 "workers": workers, "timeout": timeout, "delay": delay}
 
     def cache_get(self, key: str):
@@ -777,8 +908,8 @@ class Catalog:
                         ids.add(r["id"])
         lower_query = query.lower()
         found = []
-        fields = ("title", "url", "description", "category", "status", "checked_at", "github_stars",
-                  "license", "last_commit", "free_tier", "requires_card", "source_count", "last_seen")
+        fields = ("title", "url", "description", "category", "status", "checked_at", "check_reason",
+                  "github_stars", "license", "last_commit", "free_tier", "requires_card", "source_count", "last_seen")
         for row in rows:
             sources = sorted(set(s for s in (row["sources"] or "").split(",") if s))
             if source and source not in sources:
@@ -835,7 +966,8 @@ class Catalog:
         return {
             "found": True, "id": row['id'], "title": row['title'], "url": row['url'], "description": row['description'],
             "category": row['category'], "free_tier": row['free_tier'], "requires_card": row['requires_card'],
-            "status": row['status'], "checked_at": row['checked_at'], "github_stars": row['github_stars'],
+            "status": row['status'], "checked_at": row['checked_at'], "check_reason": row['check_reason'],
+            "github_stars": row['github_stars'],
             "license": row['license'], "last_commit": row['last_commit'], "source_count": row['source_count'],
             "first_seen": row['first_seen'], "last_seen": row['last_seen'],
             "provenance": sources, "verified_safe": None, "open_source": None, "reachable": None,

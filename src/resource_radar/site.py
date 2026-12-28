@@ -41,6 +41,22 @@ SOURCE_LABELS = {
     "userscripts_chinagodman": "ChinaGodMan 脚本",
 }
 STATUS_LABELS = {"ok": "可访问", "unknown": "未检查", "dead": "疑似失效"}
+REASON_LABELS = {
+    "timeout": "请求超时", "dns": "域名解析失败", "connection": "连接失败", "tls": "TLS 证书错误",
+    "redirect_loop": "重定向过多", "invalid_url": "链接格式无效", "request_failed": "请求失败",
+    "no_response": "无响应", "http_403": "HTTP 403（被拒绝或限流）", "http_429": "HTTP 429（限流）",
+    "http_5xx": "HTTP 5xx（服务端错误）",
+}
+
+
+def reason_label(code: str) -> str:
+    if not code:
+        return ""
+    if code in REASON_LABELS:
+        return REASON_LABELS[code]
+    if code.startswith("http_"):
+        return "HTTP " + code[5:]
+    return code
 
 
 def _esc(value) -> str:
@@ -116,6 +132,7 @@ def _detail_page(rec: dict, generated_at: str) -> str:
     facts = [
         ("分类", f'<a href="../cat/{cat}.html">{_esc(category_label(rec["category"]))}</a>'),
         ("状态", f'{_esc(STATUS_LABELS.get(rec["status"], "未检查"))}'
+                 f'{" · 原因：" + _esc(reason_label(rec.get("check_reason", ""))) if rec.get("check_reason") else ""}'
                  f'{" · 检查于 " + _date(rec["checked_at"]) if rec["checked_at"] else ""}'),
         ("GitHub Stars", f'{rec["stars"]:,}' if rec["stars"] is not None else "—"),
         ("开源协议", _esc(rec["license"] or "未声明")),
@@ -192,7 +209,7 @@ def build_site(db_path=None, out_dir: str | Path = "dist") -> dict:
         stats = catalog.stats()
         source_rows = catalog.sources_overview()
         rows = catalog.db.execute(
-            "SELECT id,url,title,description,category,free_tier,requires_card,status,checked_at,"
+            "SELECT id,url,title,description,category,free_tier,requires_card,status,checked_at,check_reason,"
             "github_stars,license,last_commit,source_count,first_seen,last_seen FROM resources "
             "ORDER BY category, source_count DESC, COALESCE(github_stars, -1) DESC, title COLLATE NOCASE"
         ).fetchall()
@@ -224,6 +241,7 @@ def build_site(db_path=None, out_dir: str | Path = "dist") -> dict:
             "license": row["license"] or "", "last_commit": row["last_commit"] or "",
             "source_count": row["source_count"] or len(sources), "free_tier": row["free_tier"] or "",
             "requires_card": row["requires_card"], "checked_at": row["checked_at"],
+            "check_reason": row["check_reason"] or "",
             "first_seen": row["first_seen"], "last_seen": row["last_seen"], "occ": prov,
         })
 

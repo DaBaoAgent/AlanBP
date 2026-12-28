@@ -6,7 +6,7 @@ FMHY, Awesome Lists, self-hosted software, free developer services, userscript c
 
 **Resource Radar brings those directories into a searchable local index and exposes them to your AI agents through MCP.** One search, multiple sources, with links back to where every result came from.
 
-[简体中文](README.md) · [Get started](#get-started) · [Connect your agent](#connect-your-agent)
+[简体中文](README.md) · [Live site](https://dabaoagent.github.io/AlanBP/) · [Get started](#get-started) · [Connect your agent](#connect-your-agent)
 
 ![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-3776AB?logo=python&logoColor=white)
 ![MCP](https://img.shields.io/badge/MCP-stdio-333333)
@@ -31,7 +31,7 @@ Ask your agent: *“Find a self-hosted AI knowledge base”*, *“Look for YouTu
 - **Local-first indexing** powered by SQLite FTS5, with substring fallback.
 - **28 directory inputs** with URL deduplication, source filtering, link health checks, and sync history.
 - **Eight MCP tools** for discovery, script lookups, comparisons, and index maintenance — over stdio or streamable HTTP.
-- **Practical results:** the latest local sync on **2026-12-28 indexed 58,955 unique links** (60,756 source occurrences) across 28 curated directories. Counts vary as sources change.
+- **Practical results:** the latest local sync on **2026-12-28 indexed 59,018 unique links** (60,819 source occurrences) across 28 curated directories; `other` is only 758 items (1.3%) of the 19 taxonomy categories. Counts vary as sources change.
 
 Search for **Ollama** to see results attributed to both FMHY and Awesome Selfhosted. Search for **YouTube** inside `awesome_userscripts` to discover browser scripts in the local index.
 
@@ -40,8 +40,8 @@ Search for **Ollama** to see results attributed to both FMHY and Awesome Selfhos
 Python 3.11+ and Git are required. Example for Windows PowerShell:
 
 ```powershell
-git clone https://github.com/lite-milkfrog/resource-radar.git
-cd resource-radar
+git clone https://github.com/DaBaoAgent/AlanBP.git
+cd AlanBP
 
 py -3 -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -e .
@@ -61,6 +61,17 @@ Check the index or run the test suite:
 
 Without `RESOURCE_RADAR_DB`, the database defaults to `ResourceRadar/index.sqlite3` under the user's local app-data directory (or the available local fallback). Run `sync` before your first search.
 
+Data-quality maintenance commands (all incremental and repeatable):
+
+```powershell
+# Re-run keyword classification over `other` rows (also runs automatically after sync)
+.\.venv\Scripts\resource-radar.exe reclassify
+# Batch-fill GitHub stars / license / last commit (GITHUB_TOKEN raises the limit from 60/h to 5,000/h)
+.\.venv\Scripts\resource-radar.exe enrich --limit 1500 --workers 4
+# Rolling link checks; unknown rows store a check_reason (timeout / dns / connection / http_403 / http_5xx)
+.\.venv\Scripts\resource-radar.exe check --limit 1500 --workers 12 --timeout 8
+```
+
 ## Public delivery: static site, read-only API, remote MCP
 
 ```powershell
@@ -77,7 +88,8 @@ Without `RESOURCE_RADAR_DB`, the database defaults to `ResourceRadar/index.sqlit
 ```
 
 - **Static site**: `index.html` search (Chinese keywords, category/source/status filters, sort by relevance/stars/sources/title), `cat/` and `src/` pages, one detail page per resource under `r/`, chunked `data/shard-XX.json` index, and a static JSON snapshot under `api/` (`stats.json`, `sources.json`, `categories.json`, `category/<slug>.json`).
-- **Hosting**: push to `main` (or run the workflow manually) and `.github/workflows/pages.yml` syncs, builds and deploys to GitHub Pages once Settings → Pages uses GitHub Actions. Alternatively copy `dist/` to any static host.
+- **Hosting**: live site <https://dabaoagent.github.io/AlanBP/> (repository `DaBaoAgent/AlanBP`). Push to `main` (or run the workflow manually) and `.github/workflows/pages.yml` runs tests → `sync --enrich 1500` → `build-site` → deploys to GitHub Pages once Settings → Pages uses GitHub Actions. `.github/workflows/sync.yml` runs daily `sync --enrich 1000` plus a rolling `check --limit 1500` and uploads report artifacts. Alternatively copy `dist/` to any static host.
+- **Link status**: `dead` links are downranked in default search and badged in the UI; detail pages show the last check date and reason (`timeout`, `dns`, `http_403`, …).
 - **JSON API**: `GET /api/search` (`q`, `source`, `category`, `status`, `sort`, `limit`, `offset`), `GET /api/resource` (`url` or `id`), `GET /api/stats`, `GET /api/sources`, `GET /api/health`. CORS `*` and a per-IP sliding-window rate limit (120 requests/minute by default, 429 with `Retry-After`).
 - **Remote MCP**: endpoint `http://127.0.0.1:8000/mcp` (stateless, JSON responses) and `GET /health`; point a remote MCP client at `{"mcpServers": {"resource-radar": {"url": "https://your-host/mcp"}}}`. Put it behind HTTPS and auth if exposed publicly.
 
@@ -110,16 +122,16 @@ The MCP server uses local stdio. WAC-specific automatic registration is planned,
 | `inspect_resource` | Look up resource details and provenance |
 | `inspect_script` | Review script metadata and basic static warning signals |
 | `compare_resources` | Compare indexed candidates side by side |
-| `sync_sources` | Refresh selected directories |
+| `sync_sources` | Refresh selected directories (reclassifies, optional GitHub enrichment) |
 | `source_status` | Inspect index size, sync timestamps, and errors |
-| `check_resources` | Probe indexed links and record ok/dead/unknown |
+| `check_resources` | Probe indexed links and record ok/dead/unknown with a reason |
 
 The Greasy Fork API may return HTTP 403 on some networks; Resource Radar then serves the last cached result with its age, and falls back to the local userscript index (ScriptCat, OpenUserJS, GitHub script repos, Awesome Userscripts).
 
 ## What's next?
 
-- Publish the site and API: enable GitHub Pages, or put `dist/` and `serve` / `mcp-http` behind your own reverse proxy.
-- Roll link health checks across the full index.
+- Broaden metadata coverage: keep running `enrich` in CI with `GITHUB_TOKEN`.
+- Roll link health checks across the full index, separating timeouts from definitive failures.
 - Better Chinese search, grouping, and result ranking.
 - Verified WAC integration and end-to-end agent workflows.
 

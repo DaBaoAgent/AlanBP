@@ -8,7 +8,7 @@ on:
       enrich:
         description: "Number of GitHub API enrichment requests"
         required: false
-        default: "300"
+        default: "1000"
 
 jobs:
   sync:
@@ -32,7 +32,7 @@ jobs:
           RESOURCE_RADAR_DB: ${{ runner.temp }}/resource-radar/index.sqlite3
         run: |
           set -o pipefail
-          python -m resource_radar.cli sync --enrich "${{ github.event.inputs.enrich || '300' }}" | tee sync-report.json
+          python -m resource_radar.cli sync --enrich "${{ github.event.inputs.enrich || '1000' }}" | tee sync-report.json
       - name: Check link health (rolling batch)
         shell: bash
         env:

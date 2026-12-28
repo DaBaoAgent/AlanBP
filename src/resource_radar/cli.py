@@ -62,6 +62,10 @@ def build_parser() -> argparse.ArgumentParser:
     sync.add_argument("sources", nargs="*", help="可选：只同步指定来源，留空同步全部 28 个来源")
     sync.add_argument("--enrich", type=int, default=0,
                       help="Bounded GitHub API enrichment requests for unenriched repo links")
+    enrich = sub.add_parser("enrich", help="批量补全 GitHub Stars / 协议 / 最近提交（可增量、带限速与 GITHUB_TOKEN）")
+    enrich.add_argument("--limit", type=int, default=500, help="最多请求多少个 GitHub 仓库（去重后）")
+    enrich.add_argument("--workers", type=int, default=4, help="并发请求数（1-8）")
+    sub.add_parser("reclassify", help="按最新关键词规则重分类现有 other 条目")
     search = sub.add_parser("search")
     search.add_argument("query", nargs="?", default="")
     search.add_argument("--source", default="")
@@ -126,6 +130,10 @@ def main():
                                 status=args.status, sort=args.sort)
         elif args.command == "check":
             result = cat.check(args.limit, args.workers, args.timeout, args.delay, args.source)
+        elif args.command == "enrich":
+            result = cat.enrich_github(args.limit, workers=args.workers)
+        elif args.command == "reclassify":
+            result = cat.reclassify()
         else:
             result = cat.status()
         print(json.dumps(result, ensure_ascii=False, indent=2))

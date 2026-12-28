@@ -34,7 +34,7 @@ jobs:
           RESOURCE_RADAR_DB: ${{ runner.temp }}/resource-radar/index.sqlite3
         run: |
           set -o pipefail
-          python -m resource_radar.cli sync --enrich 300 | tee sync-report.json
+          python -m resource_radar.cli sync --enrich 1500 | tee sync-report.json
       - name: Build static site
         shell: bash
         env:

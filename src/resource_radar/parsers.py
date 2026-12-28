@@ -70,6 +70,135 @@ CATEGORY_RULES = [
 ]
 
 
+# Keyword table applied (in order, first hit wins) to section + title + description
+# for entries the regex rules above could not place. Keeps FMHY long-tail sections
+# like "▷ Chess", "▷ Reading / 阅读" or "▷ Med School" out of "other".
+CATEGORY_KEYWORDS = [
+    ("media", (
+        "game", "games", "gaming", "chess", "minecraft", "roblox", "pokemon", "emulator", "emulators",
+        "rom", "roms", "arcade", "geoguessr", "tetris", "puzzle", "trivia", "rpg", "rts", "shooter",
+        "moba", "steam", "itch.io", "visual novel", "sudoku", "wordle", "crossword", "tabletop",
+        "multiplayer", "mods", "mod pack", "mod packs", "modded", "speedrun", "playstation", "xbox",
+        "nintendo", "homebrew", "abandonware", "remakes", "decomp", "decomps", "fighting", "strategy",
+        "incremental", "idle", "sport", "sports", "film", "films", "movie", "movies", "anime", "manga",
+        "comic", "comics", "tv", "stream", "streaming", "radio", "podcast", "podcasts", "music", "audio",
+        "soundtrack", "soundtracks", "video", "videos", "youtube", "torrent", "torrents", "subtitles",
+        "concert", "concerts", "documentaries", "documentary", "magazine", "magazines", "newspaper",
+        "newspapers", "news", "fanfiction", "sfx", "samples", "ambient", "relaxation", "cinema",
+        "ripping", "dubbing", "lyrics", "dj", "twitch",
+    )),
+    ("learning", (
+        "school", "education", "educational", "learn", "learning", "course", "courses", "tutorial",
+        "tutorials", "book", "books", "reading", "literature", "light novel", "light novels", "academic",
+        "papers", "paper", "science", "sciences", "math", "maths", "mathematics", "physics", "chemistry",
+        "biology", "astronomy", "astrophysics", "spacecraft", "space", "rocketry", "aerospace",
+        "engineering", "history", "historical", "language", "languages", "dictionary", "dictionaries",
+        "thesaurus", "exam", "exams", "university", "med school", "medical", "philosophy", "research",
+        "geography", "geology", "sociology", "psychology", "sign language", "sign languages", "english",
+        "chinese", "japanese", "french", "korean", "turkish", "portuguese", "spanish", "translator",
+        "translators", "constructed languages", "typing", "typing lessons", "world data", "datasets",
+        "data science", "computer science", "algorithms", "poetry", "quotes", "mythology", "folklore",
+        "religion", "manuals", "guides", "knowledge",
+    )),
+    ("design", (
+        "design", "designs", "graphic", "drawing", "painting", "artist", "wallpaper", "wallpapers",
+        "icon", "icons", "font", "fonts", "color", "colors", "palette", "palettes", "photo", "photos",
+        "image", "images", "texture", "textures", "pattern", "patterns", "assets", "logo", "logos",
+        "ui", "ux", "3d", "blender", "mockup", "mockups", "illustration", "vfx", "brushes",
+    )),
+    ("productivity", (
+        "productivity", "office", "note", "notes", "task", "tasks", "calendar", "email", "mail",
+        "temp mail", "job", "jobs", "career", "careers", "resume", "project management",
+        "issue tracking", "forms", "chat", "forum", "forums", "discord", "telegram", "messenger",
+        "messengers", "social", "maps", "map", "navigation", "travel", "transport", "flights",
+        "weather", "climate", "recipe", "recipes", "food", "workout", "exercise", "health", "fitness",
+        "mind mapping", "whiteboard", "remote desktop", "remote jobs", "hiring", "recruitment",
+        "community", "events", "scheduling", "booking", "crm", "erp", "documents", "articles",
+        "e-signatures", "startup", "business", "startups", "sms", "verification", "languages",
+    )),
+    ("security", (
+        "security", "privacy", "vpn", "proxy", "proxies", "password", "passwords", "authentication",
+        "authorization", "adblock", "adblocking", "tracker", "trackers", "tracking", "fingerprinting",
+        "osint", "encryption", "encrypted", "tor", "darknet", "bypass", "drm", "cracking", "malware",
+        "antivirus", "site info", "legitimacy", "removers",
+    )),
+    ("finance", (
+        "finance", "financial", "money", "bank", "banking", "crypto", "cryptocurrency", "currency",
+        "payment", "payments", "billing", "shopping", "coupon", "coupons", "deal", "deals", "discount",
+        "discounts", "stock", "stocks", "invest", "investing", "economics", "trading", "tax", "taxes",
+        "budget", "budgeting", "invoice", "invoicing", "free stuff", "freebies", "udemy coupons",
+    )),
+    ("ai-models", (
+        "ai", "artificial intelligence", "machine learning", "llm", "llms", "gpt", "chatbot", "chatbots",
+        "text to speech", "tts", "speech", "stable diffusion", "image generation", "prompt", "prompts",
+        "neural", "deep learning", "voice removal", "separation",
+    )),
+    ("selfhosted", (
+        "selfhosted", "self-hosted", "self hosted", "homelab", "docker", "kubernetes", "k8s",
+        "container", "containers", "nas", "plex", "jellyfin", "nextcloud", "home server", "raspberry pi",
+        "home assistant", "homelab",
+    )),
+    ("server", (
+        "vps", "server", "servers", "dedicated", "ssh", "tunnel", "reverse proxy", "nginx", "caddy",
+        "traefik",
+    )),
+    ("hosting", (
+        "hosting", "host", "paas", "iaas", "deploy", "deployment", "vercel", "netlify", "pages",
+        "static hosting", "website builders", "website builder", "baas", "serverless", "firebase",
+        "supabase",
+    )),
+    ("cloud", (
+        "cloud", "cloud storage", "object storage", "s3", "aws", "azure", "gcp", "google cloud",
+        "file sync", "file backup", "file transfer", "p2p transfer", "file sharing", "upload",
+        "managed data services", "online storage",
+    )),
+    ("domain", ("domain", "domains", "dns", "subdomain", "subdomains", "tld", "namecheap")),
+    ("dev-tools", (
+        "dev", "developer", "developers", "programming", "code", "coding", "framework", "frameworks",
+        "library", "libraries", "git", "github", "gitlab", "database", "databases", "sql", "terminal",
+        "shell", "cli", "web development", "front-end", "back-end", "testing", "monitoring",
+        "observability", "analytics", "benchmarks", "benchmark", "reverse engineering", "launchers",
+        "launcher", "customization", "tweaks", "window managers", "desktop", "linux", "unix", "bsd",
+        "macos", "windows", "android", "ios", "apk", "apks", "extensions", "extension", "addons",
+        "addon", "plugins", "plugin", "browser", "browsers", "startpages", "search engines",
+        "custom search", "url shorteners", "url shortener", "file info", "metadata", "encoding",
+        "processing", "harnesses", "ide", "editors", "root", "flash", "emulation", "virtual machines",
+        "virtual machine", "system", "settings", "fixes", "web scraping", "crawling", "data structures",
+        "html", "css", "javascript", "python", "react", "database", "artifact repos", "packages",
+        "down site checkers", "down checker", "file managers", "file manager", "download managers",
+        "download manager", "content removers", "screen recording", "interactive", "typing",
+    )),
+    ("software", (
+        "software", "app", "apps", "application", "applications", "tool", "tools", "utility",
+        "utilities", "freeware", "freeware sites", "open source", "open-source", "free w/ ads",
+        "download", "downloads", "downloading", "download sites", "download games", "torrent clients",
+        "torrent client", "indexes", "index", "aggregators", "aggregator", "useful sites",
+        "curated recommendations", "special interest", "platforms",
+        "pastebin", "pastebins", "discord", "telegram bots", "launchers",
+    )),
+    ("student", ("student", "students", "campus", "scholarship", "scholarships")),
+    ("api", ("api", "apis", "interface", "graphql", "sdk")),
+]
+
+
+def _compile_keyword_table(table):
+    compiled = []
+    for category, words in table:
+        parts = []
+        for word in words:
+            escaped = re.escape(word)
+            if re.match(r"^[a-z0-9]", word):
+                escaped = r"(?<![a-z0-9])" + escaped
+            if re.search(r"[a-z0-9]$", word):
+                escaped = escaped + r"(?![a-z0-9])"
+            parts.append(escaped)
+        compiled.append((re.compile("|".join(parts), re.I), category))
+    return tuple(compiled)
+
+
+CATEGORY_KEYWORD_PATTERNS = _compile_keyword_table(CATEGORY_KEYWORDS)
+
+
 def canonicalize(url: str) -> str:
     try:
         p = urlsplit(url.strip())
@@ -100,13 +229,18 @@ def clean_section(value: str) -> str:
     return value
 
 
-def classify(section: str, source: str = "") -> str:
+def classify(section: str, source: str = "", title: str = "", description: str = "") -> str:
     if source in SOURCE_CATEGORY:
         return SOURCE_CATEGORY[source]
     text = section or ""
     for pattern, category in CATEGORY_RULES:
         if pattern.search(text):
             return category
+    haystack = " ".join(part for part in (text, title or "", description or "") if part)
+    if haystack.strip():
+        for pattern, category in CATEGORY_KEYWORD_PATTERNS:
+            if pattern.search(haystack):
+                return category
     return "other"
 
 

@@ -65,7 +65,7 @@ def inspect_script(script_id: int) -> dict:
 
 @mcp.tool()
 def check_resources(limit: int = 200, workers: int = 8, source: str = "") -> dict:
-    """Probe indexed URLs (HEAD then GET, per-host throttled) and record status ok/dead/unknown + checked_at."""
+    """Probe indexed URLs (HEAD then GET, per-host throttled); record status ok/dead/unknown, checked_at and check_reason (timeout/dns/http_404/...)."""
     catalog = Catalog()
     try:
         return catalog.check(limit=min(max(1, int(limit)), 1000), workers=workers, source=source)
@@ -86,7 +86,7 @@ def compare_resources(urls: list[str]) -> dict:
 
 @mcp.tool()
 def sync_sources(sources: list[str] | None = None, enrich: int = 0) -> dict:
-    """Download bounded official indexes into local SQLite; never install content."""
+    """Download bounded official indexes into local SQLite (then reclassify); optional GitHub metadata enrichment; never install content."""
     catalog = Catalog()
     try:
         result = {"runs": catalog.sync(sources), "indexed": catalog.count()}

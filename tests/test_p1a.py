@@ -213,10 +213,10 @@ class SearchTests(unittest.TestCase):
         def fake_probe(url, timeout=8.0, session=None):
             calls.append(url)
             if "ollama.com" in url:
-                return "ok", 200
+                return "ok", 200, "http_200"
             if "mirror.example" in url:
-                return "dead", 404
-            return "unknown", 503
+                return "dead", 404, "http_404"
+            return "unknown", None, "timeout"
 
         with mock.patch.object(catalog_mod, "probe_url", side_effect=fake_probe):
             summary = self.cat.check(limit=10, workers=2, delay=0.0)
@@ -224,8 +224,11 @@ class SearchTests(unittest.TestCase):
         self.assertEqual(summary["ok"], 1)
         self.assertEqual(summary["dead"], 1)
         self.assertEqual(summary["unknown"], 2)
+        self.assertEqual(summary["reasons"]["timeout"], 2)
         self.assertEqual(self.cat.inspect("https://ollama.com/")["status"], "ok")
         self.assertEqual(self.cat.inspect("https://mirror.example/ollama")["status"], "dead")
+        self.assertEqual(self.cat.inspect("https://mirror.example/ollama")["check_reason"], "http_404")
+        self.assertEqual(self.cat.inspect("https://ollama.com/")["check_reason"], "http_200")
         self.assertEqual(len(calls), 4)
         self.assertIsNotNone(self.cat.inspect("https://ollama.com/")["checked_at"])
 
