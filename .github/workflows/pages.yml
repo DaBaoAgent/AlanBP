@@ -28,14 +28,20 @@ jobs:
       - name: Unit tests
         run: python -m unittest discover -s tests
       - name: Sync catalog
+        shell: bash
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           RESOURCE_RADAR_DB: ${{ runner.temp }}/resource-radar/index.sqlite3
-        run: python -m resource_radar.cli sync --enrich 300 | tee sync-report.json
+        run: |
+          set -o pipefail
+          python -m resource_radar.cli sync --enrich 300 | tee sync-report.json
       - name: Build static site
+        shell: bash
         env:
           RESOURCE_RADAR_DB: ${{ runner.temp }}/resource-radar/index.sqlite3
-        run: python -m resource_radar.cli build-site --out dist | tee site-build.json
+        run: |
+          set -o pipefail
+          python -m resource_radar.cli build-site --out dist | tee site-build.json
       - name: Upload build report
         if: always()
         uses: actions/upload-artifact@v4

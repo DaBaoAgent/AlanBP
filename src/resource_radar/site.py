@@ -183,7 +183,6 @@ def build_site(db_path=None, out_dir: str | Path = "dist") -> dict:
     """Generate the static site plus static JSON API snapshot under out_dir."""
     started = time.time()
     out = Path(out_dir).resolve()
-    _prepare_out(out)
     generated_at = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
     written: list[str] = []
     total_bytes = 0
@@ -204,6 +203,10 @@ def build_site(db_path=None, out_dir: str | Path = "dist") -> dict:
                 (item["source"], item["origin"], item["section"], item["raw_title"]))
     finally:
         catalog.close()
+
+    if not rows:
+        raise ValueError("索引为空（0 条资源），未生成站点；请先执行 sync 写入数据")
+    _prepare_out(out)
 
     source_keys = list(SOURCES)
     source_index = {key: i for i, key in enumerate(source_keys)}

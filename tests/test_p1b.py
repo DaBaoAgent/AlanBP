@@ -1,16 +1,20 @@
 """Offline tests for P1b: static site build, read-only HTTP API and MCP over streamable HTTP."""
 
+import contextlib
+import io
 import json
 import socket
 import tempfile
 import threading
 import time
 import unittest
+import unittest.mock
 import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
 
+from resource_radar import cli
 from resource_radar.api import create_server
 from resource_radar.catalog import SOURCES, Catalog
 from resource_radar.site import build_site
@@ -115,6 +119,35 @@ class SiteBuildTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             build_site(self.db_path, foreign)
         self.assertTrue((foreign / "keep.txt").is_file())
+
+    def test_refuses_empty_index(self):
+        empty_db = self.root / "empty.sqlite3"
+        Catalog(empty_db).close()
+        with self.assertRaises(ValueError):
+            build_site(empty_db, self.root / "empty-dist")
+        self.assertFalse((self.root / "empty-dist").exists())
+
+
+class CliParserTests(unittest.TestCase):
+    def test_sync_without_positional_sources_parses(self):
+        parser = cli.build_parser()
+        args = parser.parse_args(["sync", "--enrich", "0"])
+        self.assertEqual(args.command, "sync")
+        self.assertEqual(args.sources, [])
+        self.assertEqual(args.enrich, 0)
+
+    def test_unknown_source_is_reported(self):
+        parser = cli.build_parser()
+        args = parser.parse_args(["sync", "fmhy", "bogus"])
+        self.assertEqual(args.sources, ["fmhy", "bogus"])
+        self.assertEqual(cli.unknown_sources(args.sources), ["bogus"])
+        with unittest.mock.patch("sys.argv", ["resource-radar", "sync", "bogus"]):
+            stderr = io.StringIO()
+            with contextlib.redirect_stderr(stderr):
+                with self.assertRaises(SystemExit) as ctx:
+                    cli.main()
+        self.assertEqual(ctx.exception.code, 2)
+        self.assertIn("bogus", stderr.getvalue())
 
 
 class ApiTests(unittest.TestCase):

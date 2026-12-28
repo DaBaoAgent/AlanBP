@@ -36,11 +36,7 @@ def _serve(args) -> None:
         server.server_close()
 
 
-def main():
-    # Windows consoles can use GBK; don't crash on Unicode characters from catalogs.
-    if hasattr(sys.stdout, "reconfigure"):
-        sys.stdout.reconfigure(errors="backslashreplace")
-
+def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="resource-radar",
         description="Find better tools, faster — local resource discovery for AI agents",
@@ -63,7 +59,7 @@ def main():
     build_site.add_argument("--out", default="dist")
     sub.add_parser("status")
     sync = sub.add_parser("sync")
-    sync.add_argument("sources", nargs="*", choices=list(SOURCES))
+    sync.add_argument("sources", nargs="*", help="可选：只同步指定来源，留空同步全部 28 个来源")
     sync.add_argument("--enrich", type=int, default=0,
                       help="Bounded GitHub API enrichment requests for unenriched repo links")
     search = sub.add_parser("search")
@@ -79,6 +75,19 @@ def main():
     check.add_argument("--timeout", type=float, default=8.0)
     check.add_argument("--delay", type=float, default=0.5, help="Minimum seconds between requests to the same host")
     check.add_argument("--source", default="")
+    return parser
+
+
+def unknown_sources(names) -> list[str]:
+    return [name for name in (names or []) if name not in SOURCES]
+
+
+def main():
+    # Windows consoles can use GBK; don't crash on Unicode characters from catalogs.
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(errors="backslashreplace")
+
+    parser = build_parser()
     args = parser.parse_args()
     if args.command == "serve":
         _serve(args)
@@ -93,9 +102,18 @@ def main():
         return
     if args.command == "build-site":
         from .site import build_site
-        result = build_site(None, args.out)
+        try:
+            result = build_site(None, args.out)
+        except ValueError as exc:
+            print(f"构建静态站失败：{exc}", file=sys.stderr)
+            raise SystemExit(1)
         print(json.dumps(result, ensure_ascii=False, indent=2))
         return
+    if args.command == "sync":
+        bad = unknown_sources(args.sources)
+        if bad:
+            print(f"未知来源：{', '.join(bad)}；可用来源：{', '.join(SOURCES)}", file=sys.stderr)
+            raise SystemExit(2)
     cat = Catalog()
     try:
         if args.command == "sync":
