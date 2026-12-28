@@ -69,6 +69,78 @@ $env:RESOURCE_RADAR_DB = (Join-Path (Get-Location) 'data\index.sqlite3')
 
 没有设置 `RESOURCE_RADAR_DB` 时，默认使用本机用户目录中的 `ResourceRadar/index.sqlite3`；首次搜索之前需要执行一次 `sync`。
 
+## 对外交付：静态搜索站、只读 API 与远程 MCP
+
+一份索引，三种对外形态：完全静态的搜索站、标准库实现的只读 JSON API，以及把同一批 MCP 工具通过 streamable HTTP 暴露出去。
+
+### 1. 静态搜索站（纯 HTML/CSS/JS，可离线搜索）
+
+```powershell
+$env:RESOURCE_RADAR_DB = (Join-Path (Get-Location) 'data\index.sqlite3')
+.\.venv\Scripts\resource-radar.exe build-site --out dist
+
+# 本地预览（任何静态服务器都行）
+.\.venv\Scripts\python.exe -m http.server 8899 --bind 127.0.0.1 --directory dist
+# 浏览器打开 http://127.0.0.1:8899/
+```
+
+生成内容：
+
+- `index.html`：中文搜索首页，支持关键词、分类 / 来源 / 状态筛选与相关度 / GitHub Stars / 来源数 / 标题排序，原生 JS 加载分片索引，无后端、无 CDN；
+- `cat/<分类>.html`、`src/<来源>.html`、`categories.html`、`sources.html`：分类页与来源页；
+- `r/<资源ID>.html`：每条资源的静态详情页（标题、描述、URL、来源列表与原始章节、Stars / 协议 / 状态 / 检查时间等）；
+- `data/shard-XX.json` + `data/meta.json`：前端用的精简分片索引；
+- `api/stats.json`、`api/sources.json`、`api/categories.json`、`api/category/<分类>.json`：纯静态托管也能直接消费的 JSON 快照。
+
+`dist/` 已加入 `.gitignore`，不会提交进仓库；站点只展示标题、链接、摘要与出处。
+
+**GitHub Pages**：仓库自带 `.github/workflows/pages.yml`，推送到 `main` 或手动触发后会自动同步、构建静态站并部署到 Pages（需在仓库 Settings → Pages 把 Source 设为 GitHub Actions）。工作流里没有本地数据，因此每次部署都会先跑一遍 `sync`。
+
+**自托管**：把 `dist/` 放到任意静态服务器（Nginx、Caddy、对象存储、内网文件服务器）即可，不需要 Python 常驻进程。
+
+### 2. 只读 JSON API（`resource-radar serve`）
+
+```powershell
+.\.venv\Scripts\resource-radar.exe serve --host 127.0.0.1 --port 8765
+```
+
+标准库 `http.server` 实现，所有响应带 `Access-Control-Allow-Origin: *`，按 IP 做简单滑动窗口限流（默认 120 次 / 分钟，`--rate-limit` 可调，超限返回 429 + `Retry-After`）。
+
+| 路由 | 参数 | 说明 |
+| --- | --- | --- |
+| `GET /api/search` | `q`、`source`、`category`、`status`、`sort`（relevance/stars/sources/recent/title）、`limit`（默认 20，最大 100）、`offset` | 搜索并返回 `total`、`results`、`total_indexed`；`q` 与过滤条件至少给一个 |
+| `GET /api/resource` | `url` 或 `id` | 单条资源详情与全部出处，未收录返回 404 |
+| `GET /api/stats` | — | 资源总数、来源记录数、分类 / 状态分布、最近同步时间 |
+| `GET /api/sources` | — | 28 个来源的条目数、上游地址、上次同步时间与错误 |
+| `GET /api/health` | — | 健康检查（不计入限流） |
+
+示例：
+
+```bash
+curl "http://127.0.0.1:8765/api/search?q=%E5%85%8D%E8%B4%B9api&limit=5&sort=stars"
+curl "http://127.0.0.1:8765/api/resource?url=https://ollama.com/"
+curl "http://127.0.0.1:8765/api/stats"
+```
+
+### 3. 远程 MCP（streamable HTTP）
+
+同一套 MCP 工具（8 个），不改 stdio 用法，额外提供无状态 HTTP 传输，响应为 JSON，便于远程接入、反向代理与健康检查：
+
+```powershell
+# 只起 MCP HTTP（默认 http://127.0.0.1:8000/mcp）
+.\.venv\Scripts\resource-radar.exe mcp-http --host 127.0.0.1 --port 8000
+
+# 或者和 JSON API 一起起（API 8765，MCP 8766）
+.\.venv\Scripts\resource-radar.exe serve --port 8765 --mcp --mcp-port 8766
+```
+
+- 健康检查：`GET http://127.0.0.1:8000/health` → `{"status":"ok",...}`
+- MCP 端点：`http://127.0.0.1:8000/mcp`（`POST`，`Content-Type: application/json`，`Accept: application/json, text/event-stream`）
+- 远程客户端配置示例：`{"mcpServers": {"resource-radar": {"url": "https://your-host/mcp"}}}`
+- stdio 模式不变：`python -m resource_radar.server` 或 `resource-radar mcp`
+
+对外网暴露时请放在 HTTPS 反向代理与鉴权之后；服务本身只读索引，不执行、不安装任何脚本。
+
 ## 接入 MCP
 
 把它接进支持 MCP 的 Agent，资源检索就不再局限于通用网页搜索。
@@ -106,7 +178,7 @@ Greasy Fork 的实时 API 在部分网络会返回 403；此时会返回上次�
 
 ## 接下来做什么？
 
-- **对外交付**：静态搜索站、只读 JSON API、远程 MCP（streamable HTTP）。
+- **把站点和 API 放到公网**：在仓库 Settings → Pages 启用 GitHub Actions 部署，或把 `dist/` 与 `serve` / `mcp-http` 挂到自己的反向代理后面。
 - **把探活跑全**：每日滚动检查更多链接，覆盖全部索引。
 - **搜索更聪明**：继续优化中文检索、同义词与多源升权。
 - **接进日常工作流**：完成 WAC 实机注册和端到端调用验收。

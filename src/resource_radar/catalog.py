@@ -713,14 +713,29 @@ class Catalog:
                 (key, json.dumps(payload, ensure_ascii=False), int(time.time())))
 
     def search(self, query: str = "", source: str = "", limit: int = 10,
-               category: str = "", status: str = "", sort: str = "relevance") -> list[dict]:
+               category: str = "", status: str = "", sort: str = "relevance",
+               offset: int = 0) -> list[dict]:
+        ranked = self.search_ranked(query, source, category=category, status=status, sort=sort)
+        limit = min(max(1, int(limit)), 100)
+        offset = max(0, int(offset or 0))
+        return ranked[offset:offset + limit]
+
+    def search_page(self, query: str = "", source: str = "", limit: int = 20, offset: int = 0,
+                    category: str = "", status: str = "", sort: str = "relevance") -> dict:
+        """Paginated search that also reports the total match count."""
+        ranked = self.search_ranked(query, source, category=category, status=status, sort=sort)
+        limit = min(max(1, int(limit)), 100)
+        offset = max(0, int(offset or 0))
+        return {"total": len(ranked), "limit": limit, "offset": offset, "results": ranked[offset:offset + limit]}
+
+    def search_ranked(self, query: str = "", source: str = "", category: str = "",
+                      status: str = "", sort: str = "relevance") -> list[dict]:
         query = (query or "").strip()[:140]
         category = (category or "").strip()
         status = (status or "").strip()
         sort = (sort or "relevance").strip().lower()
         if not query and not (category or status or source):
             return []
-        limit = min(max(1, int(limit)), 30)
         terms = _query_terms(query) if query else []
         fts_ids = []
         if self.fts and query:
@@ -806,17 +821,19 @@ class Catalog:
             found.sort(key=lambda x: (-x["_score"], x["title"].lower()))
         for row in found:
             row.pop("_score", None)
-        return found[:limit]
+        return found
 
-    def inspect(self, url: str) -> dict:
-        normalized = canonicalize(url)
-        row = self.db.execute("SELECT * FROM resources WHERE url=?", (normalized,)).fetchone()
+    def inspect(self, identifier: str) -> dict:
+        normalized = canonicalize(identifier)
+        row = self.db.execute("SELECT * FROM resources WHERE url=?", (normalized,)).fetchone() if normalized else None
+        if not row and identifier and "://" not in identifier and len(identifier) <= 64:
+            row = self.db.execute("SELECT * FROM resources WHERE id=?", (identifier.strip(),)).fetchone()
         if not row:
-            return {"found": False, "url": normalized, "note": "Not indexed; no safety or availability judgment"}
+            return {"found": False, "url": normalized or identifier, "note": "Not indexed; no safety or availability judgment"}
         sources = [dict(x) for x in self.db.execute(
             "SELECT source,origin,section,raw_title FROM occurrences WHERE resource_id=? ORDER BY source", (row['id'],))]
         return {
-            "found": True, "title": row['title'], "url": row['url'], "description": row['description'],
+            "found": True, "id": row['id'], "title": row['title'], "url": row['url'], "description": row['description'],
             "category": row['category'], "free_tier": row['free_tier'], "requires_card": row['requires_card'],
             "status": row['status'], "checked_at": row['checked_at'], "github_stars": row['github_stars'],
             "license": row['license'], "last_commit": row['last_commit'], "source_count": row['source_count'],
@@ -830,3 +847,31 @@ class Catalog:
         return {"db": str(self.path), "resources": self.count(), "available_sources": list(SOURCES),
                 "taxonomy": list(TAXONOMY), "sources": runs, "source_counts": counts,
                 "notes": "Indexes are descriptive; no resource safety or copyright endorsement."}
+
+    def stats(self) -> dict:
+        categories = {r["category"]: r["c"] for r in self.db.execute(
+            "SELECT category, count(*) c FROM resources GROUP BY category ORDER BY c DESC")}
+        statuses = {r["status"]: r["c"] for r in self.db.execute(
+            "SELECT status, count(*) c FROM resources GROUP BY status ORDER BY c DESC")}
+        runs = [dict(r) for r in self.db.execute(
+            "SELECT source, updated, imported, error FROM source_runs ORDER BY source")]
+        occurrences = self.db.execute("SELECT count(*) FROM occurrences").fetchone()[0]
+        checked = self.db.execute("SELECT count(*) FROM resources WHERE checked_at IS NOT NULL").fetchone()[0]
+        with_stars = self.db.execute("SELECT count(*) FROM resources WHERE github_stars IS NOT NULL").fetchone()[0]
+        last_sync = max((r["updated"] or 0 for r in runs), default=0)
+        return {"resources": self.count(), "occurrences": occurrences, "sources": len(SOURCES),
+                "categories": categories, "statuses": statuses, "checked": checked,
+                "with_stars": with_stars, "last_sync": last_sync or None, "source_runs": runs,
+                "notes": "Indexes are descriptive; no resource safety or copyright endorsement."}
+
+    def sources_overview(self) -> list[dict]:
+        counts = {r["source"]: r["c"] for r in self.db.execute(
+            "SELECT source, count(*) c FROM occurrences GROUP BY source")}
+        runs = {r["source"]: dict(r) for r in self.db.execute("SELECT * FROM source_runs")}
+        rows = []
+        for name in SOURCES:
+            run = runs.get(name, {})
+            rows.append({"source": name, "origin": SOURCES[name], "kind": SOURCE_KINDS.get(name, ""),
+                         "resources": counts.get(name, 0), "updated": run.get("updated"),
+                         "imported": run.get("imported", 0), "error": run.get("error", "")})
+        return rows

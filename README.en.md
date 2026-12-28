@@ -29,9 +29,9 @@ Ask your agent: *“Find a self-hosted AI knowledge base”*, *“Look for YouTu
 `Your idea → Curated directories → Local SQLite search & deduplication → Source links → MCP agent`
 
 - **Local-first indexing** powered by SQLite FTS5, with substring fallback.
-- **Five directory inputs** with URL deduplication, source filtering, and sync history.
-- **Seven MCP tools** for discovery, script lookups, comparisons, and index maintenance.
-- **Practical results:** a first local sync on **2026-10-26 indexed 27,964 unique links** across five curated directories. Counts vary as sources change.
+- **28 directory inputs** with URL deduplication, source filtering, link health checks, and sync history.
+- **Eight MCP tools** for discovery, script lookups, comparisons, and index maintenance — over stdio or streamable HTTP.
+- **Practical results:** the latest local sync on **2026-12-28 indexed 58,955 unique links** (60,756 source occurrences) across 28 curated directories. Counts vary as sources change.
 
 Search for **Ollama** to see results attributed to both FMHY and Awesome Selfhosted. Search for **YouTube** inside `awesome_userscripts` to discover browser scripts in the local index.
 
@@ -60,6 +60,26 @@ Check the index or run the test suite:
 ```
 
 Without `RESOURCE_RADAR_DB`, the database defaults to `ResourceRadar/index.sqlite3` under the user's local app-data directory (or the available local fallback). Run `sync` before your first search.
+
+## Public delivery: static site, read-only API, remote MCP
+
+```powershell
+# Static, offline-searchable site (Chinese UI) -> dist/
+.\.venv\Scripts\resource-radar.exe build-site --out dist
+.\.venv\Scripts\python.exe -m http.server 8899 --bind 127.0.0.1 --directory dist
+
+# Read-only JSON API on the standard library http.server
+.\.venv\Scripts\resource-radar.exe serve --host 127.0.0.1 --port 8765
+
+# MCP over streamable HTTP (same eight tools; stdio is unchanged)
+.\.venv\Scripts\resource-radar.exe mcp-http --host 127.0.0.1 --port 8000
+.\.venv\Scripts\resource-radar.exe serve --port 8765 --mcp --mcp-port 8766
+```
+
+- **Static site**: `index.html` search (Chinese keywords, category/source/status filters, sort by relevance/stars/sources/title), `cat/` and `src/` pages, one detail page per resource under `r/`, chunked `data/shard-XX.json` index, and a static JSON snapshot under `api/` (`stats.json`, `sources.json`, `categories.json`, `category/<slug>.json`).
+- **Hosting**: push to `main` (or run the workflow manually) and `.github/workflows/pages.yml` syncs, builds and deploys to GitHub Pages once Settings → Pages uses GitHub Actions. Alternatively copy `dist/` to any static host.
+- **JSON API**: `GET /api/search` (`q`, `source`, `category`, `status`, `sort`, `limit`, `offset`), `GET /api/resource` (`url` or `id`), `GET /api/stats`, `GET /api/sources`, `GET /api/health`. CORS `*` and a per-IP sliding-window rate limit (120 requests/minute by default, 429 with `Retry-After`).
+- **Remote MCP**: endpoint `http://127.0.0.1:8000/mcp` (stateless, JSON responses) and `GET /health`; point a remote MCP client at `{"mcpServers": {"resource-radar": {"url": "https://your-host/mcp"}}}`. Put it behind HTTPS and auth if exposed publicly.
 
 ## Connect your agent
 
@@ -98,7 +118,7 @@ The Greasy Fork API may return HTTP 403 on some networks; Resource Radar then se
 
 ## What's next?
 
-- Public delivery: static search site, read-only JSON API, remote MCP (streamable HTTP).
+- Publish the site and API: enable GitHub Pages, or put `dist/` and `serve` / `mcp-http` behind your own reverse proxy.
 - Roll link health checks across the full index.
 - Better Chinese search, grouping, and result ranking.
 - Verified WAC integration and end-to-end agent workflows.
