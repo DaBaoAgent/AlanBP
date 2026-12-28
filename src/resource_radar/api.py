@@ -11,8 +11,8 @@ from urllib.parse import parse_qs, urlsplit
 
 from .catalog import Catalog
 
-SORTS = ("relevance", "stars", "sources", "recent", "title")
-STATUSES = ("ok", "dead", "unknown")
+SORTS = ("relevance", "score", "stars", "sources", "recent", "title")
+STATUSES = ("ok", "dead", "unknown", "reported_broken")
 MAX_LIMIT = 100
 DEFAULT_LIMIT = 20
 

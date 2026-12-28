@@ -15,6 +15,7 @@ from urllib.parse import urlsplit
 
 import requests
 
+from .score import is_blocked_for_ranking, score_resource
 from .parsers import (
     TAXONOMY,
     canonicalize,
@@ -76,6 +77,7 @@ SOURCES = {
     "userscripts_ipcjs": "https://github.com/ipcjs/oh-my-userscripts",
     "userscripts_chinagodman": "https://github.com/ChinaGodMan/UserScripts",
 }
+COMMUNITY_SOURCE = "community"
 SOURCE_KINDS = {
     "fmhy": "markdown",
     "awesome": "markdown",
@@ -149,6 +151,8 @@ RESOURCE_COLUMNS = {
     "source_count": "INTEGER NOT NULL DEFAULT 0",
     "check_reason": "TEXT NOT NULL DEFAULT ''",
     "enriched_at": "INTEGER",
+    "score": "REAL NOT NULL DEFAULT 0",
+    "broken_reports": "INTEGER NOT NULL DEFAULT 0",
 }
 OCCURRENCE_COLUMNS = {
     "section": "TEXT NOT NULL DEFAULT ''",
@@ -328,6 +332,11 @@ class Catalog:
             );
             CREATE TABLE IF NOT EXISTS cache_entries (
                 key TEXT PRIMARY KEY, payload TEXT NOT NULL, cached_at INTEGER NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS feedback (
+                key TEXT PRIMARY KEY, kind TEXT NOT NULL, url TEXT NOT NULL,
+                resource_id TEXT NOT NULL DEFAULT '', issue_ref TEXT NOT NULL DEFAULT '',
+                payload TEXT NOT NULL DEFAULT '', created_at INTEGER NOT NULL
             );
             CREATE INDEX IF NOT EXISTS resources_url_idx ON resources(url);
             CREATE INDEX IF NOT EXISTS occurrences_source_idx ON occurrences(source);
@@ -624,6 +633,7 @@ class Catalog:
                         ON CONFLICT(source) DO UPDATE SET error=excluded.error""", (name, error))
                 result.append({"source": name, "error": error, "preserved_existing": True})
         self.reclassify()
+        self.recompute_scores()
         return result
 
     NON_REPO_GITHUB_PATHS = {
@@ -753,6 +763,7 @@ class Catalog:
             summary["rate_limit_reset"] = state["reset_at"]
         if state["failed"]:
             summary["error"] = state["failed"]
+        self.recompute_scores()
         return summary
 
     def reclassify(self) -> dict:
@@ -827,6 +838,7 @@ class Catalog:
                 reasons[reason] = reasons.get(reason, 0) + 1
                 self.db.execute("UPDATE resources SET status=?, checked_at=?, check_reason=? WHERE id=?",
                                 (status, stamp, reason, rid))
+        self.recompute_scores()
         return {"checked": len(results), "ok": counts["ok"], "dead": counts["dead"],
                 "unknown": counts["unknown"], "reasons": dict(sorted(reasons.items(), key=lambda kv: -kv[1])),
                 "elapsed_seconds": round(time.time() - started, 1),
@@ -850,6 +862,125 @@ class Catalog:
                 "INSERT INTO cache_entries(key, payload, cached_at) VALUES(?,?,?) "
                 "ON CONFLICT(key) DO UPDATE SET payload=excluded.payload, cached_at=excluded.cached_at",
                 (key, json.dumps(payload, ensure_ascii=False), int(time.time())))
+
+    def recompute_scores(self, now: float | None = None) -> dict:
+        """Recompute the stored 0-100 quality score for every resource."""
+        stamp = time.time() if now is None else float(now)
+        rows = self.db.execute(
+            "SELECT id, title, description, category, free_tier, requires_card, status, checked_at, "
+            "github_stars, license, last_commit, source_count, broken_reports FROM resources").fetchall()
+        updates = []
+        values = []
+        for row in rows:
+            score = score_resource(row, now=stamp)
+            updates.append((score, row["id"]))
+            values.append(score)
+        if updates:
+            with self.db:
+                self.db.executemany("UPDATE resources SET score=? WHERE id=?", updates)
+        return {"updated": len(updates), "scored": sum(1 for v in values if v > 0),
+                "average": round(sum(values) / len(values), 1) if values else 0,
+                "max": max(values) if values else 0}
+
+    def rankings(self, limit: int = 50) -> dict:
+        """Quality leaderboards over the stored score column (blocked content excluded)."""
+        limit = max(1, min(int(limit), 200))
+        rows = self.db.execute(
+            "SELECT r.id, r.title, r.url, r.description, r.category, r.score, r.source_count, "
+            "r.github_stars, r.status, r.check_reason, r.license, r.free_tier, r.requires_card, "
+            "r.checked_at, r.first_seen, r.last_seen, r.last_commit, r.broken_reports, "
+            "GROUP_CONCAT(o.source) AS sources FROM resources r "
+            "JOIN occurrences o ON o.resource_id=r.id GROUP BY r.id").fetchall()
+
+        def item(row):
+            sources = sorted({s for s in (row["sources"] or "").split(",") if s})
+            return {
+                "id": row["id"], "title": row["title"], "url": row["url"],
+                "description": row["description"] or "", "category": row["category"] or "other",
+                "score": round(float(row["score"] or 0), 1), "source_count": row["source_count"],
+                "github_stars": row["github_stars"], "status": row["status"] or "unknown",
+                "license": row["license"] or "", "sources": sources,
+                "first_seen": row["first_seen"], "last_seen": row["last_seen"],
+                "broken_reports": row["broken_reports"] or 0,
+            }
+
+        eligible = [item(r) for r in rows
+                    if not is_blocked_for_ranking(r["title"], r["description"] or "", r["category"] or "")]
+        overall = sorted(eligible, key=lambda x: (-x["score"], -x["source_count"],
+                                                   -(x["github_stars"] or -1), x["title"].lower()))[:limit]
+        by_category: dict[str, list[dict]] = {}
+        for entry in sorted(eligible, key=lambda x: (-x["score"], -x["source_count"],
+                                                     x["title"].lower())):
+            bucket = by_category.setdefault(entry["category"], [])
+            if len(bucket) < 5:
+                bucket.append(entry)
+        most_sources = sorted(eligible, key=lambda x: (-x["source_count"], -x["score"],
+                                                       -(x["github_stars"] or -1),
+                                                       x["title"].lower()))[:20]
+        newest = sorted(eligible, key=lambda x: (-(x["first_seen"] or 0), -x["score"],
+                                                 x["title"].lower()))[:20]
+        return {"overall": overall, "by_category": by_category,
+                "most_sources": most_sources, "newest": newest, "eligible": len(eligible)}
+
+    def feedback_record(self, key: str) -> dict | None:
+        row = self.db.execute("SELECT * FROM feedback WHERE key=?", (key,)).fetchone()
+        return dict(row) if row else None
+
+    def apply_feedback(self, feedback: dict) -> dict:
+        """Apply one parsed issue form idempotently: submit -> community resource, broken -> flag."""
+        kind = feedback.get("kind")
+        url = canonicalize(feedback.get("url", ""))
+        if kind not in ("submit", "broken"):
+            raise ValueError("未知的反馈类型")
+        if not url:
+            raise ValueError("反馈缺少有效的资源链接")
+        key = hashlib.sha256(f"{kind}|{url}".encode()).hexdigest()[:24]
+        existing = self.feedback_record(key)
+        if existing:
+            return {"action": "duplicate", "kind": kind, "key": key, "url": url,
+                    "resource_id": existing["resource_id"], "issue_ref": existing["issue_ref"]}
+        issue_ref = (feedback.get("ref") or "")[:300]
+        payload = json.dumps({k: v for k, v in feedback.items() if k != "ref"}, ensure_ascii=False)
+        stamp = int(time.time())
+        if kind == "submit":
+            had = self.db.execute("SELECT id FROM resources WHERE url=?", (url,)).fetchone() is not None
+            title = (feedback.get("title") or "").strip() or urlsplit(url).hostname or url
+            description = (feedback.get("description") or feedback.get("symptom") or "").strip()
+            category = (feedback.get("category") or "").strip()
+            if category not in TAXONOMY:
+                category = ""
+            origin = (feedback.get("origin") or issue_ref or "GitHub Issue").strip()
+            with self.db:
+                self.add({
+                    "title": title, "url": url, "description": description, "category": category,
+                    "free_tier": feedback.get("free_tier") or "", "source": COMMUNITY_SOURCE,
+                    "section": "社区提交", "origin": origin, "raw_title": title,
+                }, origin=origin)
+                rid = self.db.execute("SELECT id FROM resources WHERE url=?", (url,)).fetchone()[0]
+                self.db.execute(
+                    "INSERT INTO feedback(key, kind, url, resource_id, issue_ref, payload, created_at) "
+                    "VALUES(?,?,?,?,?,?,?)", (key, kind, url, rid, issue_ref, payload, stamp))
+            self.recompute_scores()
+            return {"action": "updated" if had else "created", "kind": kind, "key": key,
+                    "url": url, "resource_id": rid, "title": title}
+        row = self.db.execute("SELECT id, status, broken_reports FROM resources WHERE url=?", (url,)).fetchone()
+        with self.db:
+            if row:
+                new_status = row["status"] if row["status"] == "dead" else "reported_broken"
+                self.db.execute(
+                    "UPDATE resources SET broken_reports=COALESCE(broken_reports,0)+1, status=? WHERE id=?",
+                    (new_status, row["id"]))
+                rid = row["id"]
+                action = "marked_broken"
+            else:
+                rid = ""
+                action = "not_indexed"
+            self.db.execute(
+                "INSERT INTO feedback(key, kind, url, resource_id, issue_ref, payload, created_at) "
+                "VALUES(?,?,?,?,?,?,?)", (key, kind, url, rid, issue_ref, payload, stamp))
+        self.recompute_scores()
+        return {"action": action, "kind": kind, "key": key, "url": url, "resource_id": rid,
+                "symptom": feedback.get("symptom") or ""}
 
     def search(self, query: str = "", source: str = "", limit: int = 10,
                category: str = "", status: str = "", sort: str = "relevance",
@@ -917,7 +1048,8 @@ class Catalog:
         lower_query = query.lower()
         found = []
         fields = ("title", "url", "description", "category", "status", "checked_at", "check_reason",
-                  "github_stars", "license", "last_commit", "free_tier", "requires_card", "source_count", "last_seen")
+                  "github_stars", "license", "last_commit", "free_tier", "requires_card", "source_count", "last_seen",
+                  "score", "broken_reports")
         for row in rows:
             sources = sorted(set(s for s in (row["sources"] or "").split(",") if s))
             if source and source not in sources:
@@ -946,7 +1078,10 @@ class Catalog:
             score += 2 * min(len(sources) - 1, 3)
             if row["status"] == "dead":
                 score -= 6
+            quality = score_resource(row)
+            obj["score"] = quality
             obj["_score"] = score
+            obj["_kw"] = score
             found.append(obj)
         if sort == "stars":
             found.sort(key=lambda x: (-(x["github_stars"] if x["github_stars"] is not None else -1), -x["_score"], x["title"].lower()))
@@ -956,10 +1091,16 @@ class Catalog:
             found.sort(key=lambda x: (-x["last_seen"], -x["_score"], x["title"].lower()))
         elif sort == "title":
             found.sort(key=lambda x: (x["title"].lower(), -x["_score"]))
+        elif sort == "score":
+            found.sort(key=lambda x: (-x["score"], -x["_score"], x["title"].lower()))
         else:
-            found.sort(key=lambda x: (-x["_score"], x["title"].lower()))
+            # Default relevance blends keyword relevance with the 0-100 quality score,
+            # and always demotes dead links below live matches.
+            found.sort(key=lambda x: (1 if x["status"] == "dead" else 0,
+                                      -(x["_kw"] * 4 + x["score"]), x["title"].lower()))
         for row in found:
             row.pop("_score", None)
+            row.pop("_kw", None)
         return found
 
     def inspect(self, identifier: str) -> dict:
@@ -977,6 +1118,7 @@ class Catalog:
             "status": row['status'], "checked_at": row['checked_at'], "check_reason": row['check_reason'],
             "github_stars": row['github_stars'],
             "license": row['license'], "last_commit": row['last_commit'], "source_count": row['source_count'],
+            "score": score_resource(row), "broken_reports": row['broken_reports'] or 0,
             "first_seen": row['first_seen'], "last_seen": row['last_seen'],
             "provenance": sources, "verified_safe": None, "open_source": None, "reachable": None,
         }
@@ -999,10 +1141,20 @@ class Catalog:
         checked = self.db.execute("SELECT count(*) FROM resources WHERE checked_at IS NOT NULL").fetchone()[0]
         last_checked = self.db.execute("SELECT max(checked_at) FROM resources").fetchone()[0]
         with_stars = self.db.execute("SELECT count(*) FROM resources WHERE github_stars IS NOT NULL").fetchone()[0]
+        score_row = self.db.execute(
+            "SELECT count(*) FILTER (WHERE score > 0) AS scored, avg(score) AS avg_score, "
+            "max(score) AS max_score FROM resources").fetchone()
+        reported = self.db.execute(
+            "SELECT count(*) FROM feedback WHERE kind='broken'").fetchone()[0]
+        broken_resources = self.db.execute(
+            "SELECT count(*) FROM resources WHERE broken_reports > 0").fetchone()[0]
         last_sync = max((r["updated"] or 0 for r in runs), default=0)
         return {"resources": self.count(), "occurrences": occurrences, "sources": len(SOURCES),
                 "categories": categories, "statuses": statuses, "checked": checked,
                 "last_checked": last_checked, "with_stars": with_stars,
+                "scored": score_row["scored"], "avg_score": round(score_row["avg_score"] or 0, 1),
+                "max_score": round(score_row["max_score"] or 0, 1),
+                "broken_reports": reported, "broken_resources": broken_resources,
                 "last_sync": last_sync or None, "source_runs": runs,
                 "notes": "Indexes are descriptive; no resource safety or copyright endorsement."}
 

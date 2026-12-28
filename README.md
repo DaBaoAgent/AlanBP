@@ -97,11 +97,12 @@ $env:RESOURCE_RADAR_DB = (Join-Path (Get-Location) 'data\index.sqlite3')
 
 生成内容：
 
-- `index.html`：中文搜索首页，支持关键词、分类 / 来源 / 状态筛选与相关度 / GitHub Stars / 来源数 / 标题排序，原生 JS 加载分片索引，无后端、无 CDN；
+- `index.html`：中文搜索首页，支持关键词、分类 / 来源 / 状态筛选与相关度 / 质量评分 / GitHub Stars / 来源数 / 标题排序，原生 JS 加载分片索引，无后端、无 CDN；
+- `rankings.html`：资源质量榜单（综合高分榜 Top 50、分类榜每类前 5、来源数最多 Top 20、新收录 Top 20），首页有入口；
 - `cat/<分类>.html`、`src/<来源>.html`、`categories.html`、`sources.html`：分类页与来源页；
-- `r/<资源ID>.html`：每条资源的静态详情页（标题、描述、URL、来源列表与原始章节、Stars / 协议 / 状态 / 检查时间等）；
-- `data/shard-XX.json` + `data/meta.json`：前端用的精简分片索引；
-- `api/stats.json`、`api/sources.json`、`api/categories.json`、`api/category/<分类>.json`：纯静态托管也能直接消费的 JSON 快照。
+- `r/<资源ID>.html`：每条资源的静态详情页（标题、描述、URL、来源列表与原始章节、质量评分、Stars / 协议 / 状态 / 检查时间、「报告失效」「提交新资源」按钮等）；
+- `data/shard-XX.json` + `data/meta.json`：前端用的精简分片索引（含 `score` 字段）；
+- `api/stats.json`、`api/sources.json`、`api/categories.json`、`api/category/<分类>.json`、`api/rankings.json`：纯静态托管也能直接消费的 JSON 快照。
 
 `dist/` 已加入 `.gitignore`，不会提交进仓库；站点只展示标题、链接、摘要与出处。
 
@@ -123,9 +124,9 @@ $env:RESOURCE_RADAR_DB = (Join-Path (Get-Location) 'data\index.sqlite3')
 
 | 路由 | 参数 | 说明 |
 | --- | --- | --- |
-| `GET /api/search` | `q`、`source`、`category`、`status`、`sort`（relevance/stars/sources/recent/title）、`limit`（默认 20，最大 100）、`offset` | 搜索并返回 `total`、`results`、`total_indexed`；`q` 与过滤条件至少给一个 |
+| `GET /api/search` | `q`、`source`、`category`、`status`（ok/dead/unknown/reported_broken）、`sort`（relevance/score/stars/sources/recent/title）、`limit`（默认 20，最大 100）、`offset` | 搜索并返回 `total`、`results`、`total_indexed`；结果含 `score` 质量分；`q` 与过滤条件至少给一个 |
 | `GET /api/resource` | `url` 或 `id` | 单条资源详情与全部出处，未收录返回 404 |
-| `GET /api/stats` | — | 资源总数、来源记录数、分类 / 状态分布、最近同步时间 |
+| `GET /api/stats` | — | 资源总数、来源记录数、分类 / 状态分布、最近同步时间、评分覆盖（`scored / avg_score / max_score`）与失效报告数 |
 | `GET /api/sources` | — | 28 个来源的条目数、上游地址、上次同步时间与错误 |
 | `GET /api/health` | — | 健康检查（不计入限流） |
 
@@ -149,12 +150,57 @@ curl "http://127.0.0.1:8765/api/stats"
 .\.venv\Scripts\resource-radar.exe serve --port 8765 --mcp --mcp-port 8766
 ```
 
-- 健康检查：`GET http://127.0.0.1:8000/health` → `{"status":"ok",...}`
+- 健康检查：`GET http://127.0.0.1:8000/health` → `{"status":"ok",...}`（始终开放，便于探活）
 - MCP 端点：`http://127.0.0.1:8000/mcp`（`POST`，`Content-Type: application/json`，`Accept: application/json, text/event-stream`）
-- 远程客户端配置示例：`{"mcpServers": {"resource-radar": {"url": "https://your-host/mcp"}}}`
+- **Bearer 鉴权（可选）**：设置环境变量 `RESOURCE_RADAR_MCP_TOKEN`，或启动时加 `--token <token>`（`serve --mcp` 对应 `--mcp-token`），之后除 `GET /health` 外的请求都必须带 `Authorization: Bearer <token>`，缺失或错误返回 `401`（含 `WWW-Authenticate: Bearer`）。未设置 token 时保持本地开放行为，并在启动日志里提示。
+- 远程客户端配置示例：`{"mcpServers": {"resource-radar": {"url": "https://your-host/mcp", "headers": {"Authorization": "Bearer <token>"}}}}`
 - stdio 模式不变：`python -m resource_radar.server` 或 `resource-radar mcp`
 
-对外网暴露时请放在 HTTPS 反向代理与鉴权之后；服务本身只读索引，不执行、不安装任何脚本。
+```powershell
+# 公网部署示例：启用 token 并只监听本机，由 HTTPS 反向代理转发
+$env:RESOURCE_RADAR_MCP_TOKEN = "换成足够长的随机串"
+.\.venv\Scriptsesource-radar.exe mcp-http --host 127.0.0.1 --port 8000 --path /mcp
+```
+
+公网暴露时请务必：设置 `RESOURCE_RADAR_MCP_TOKEN`，放在 HTTPS 反向代理（Nginx / Caddy / Cloudflare Tunnel）之后，并透传 `Authorization` 请求头；`/health` 可留给监控探活。服务本身只读索引，不执行、不安装任何脚本。
+
+## 质量评分（0–100）与榜单
+
+每条资源都会计算 `score`（实现见 `src/resource_radar/score.py`，规则也写在模块头部注释里）。各分项相加后应用惩罚，最后截断到 0–100：
+
+| 分项 | 上限 | 规则 |
+| --- | --- | --- |
+| 基础分 | 5 | 所有被收录资源 |
+| GitHub Stars | 25 | 0 / 未富化记 0；否则 `min(25, 5 × log10(stars + 1))`（对数刻度：10 星 ≈ 5 分、1,000 星 ≈ 15 分、10 万星 ≈ 25 分） |
+| 多源收录 | 20 | `min(20, 4 × source_count)`，被多个独立目录同时收录加分更多 |
+| 链接状态 | 15 | `ok` 15 / `unknown` 8（中性）/ `reported_broken` 4 / `dead` 0 |
+| 元数据完整度 | 20 | 有 license +6、有免费额度说明 +5、描述 ≥ 20 字 +4、requires_card 有值 +2、有最近提交 +3 |
+| 活跃度 | 15 | 最近提交 ≤90 天 +9 / ≤365 天 +5 / ≤730 天 +2；最近探活 ≤90 天 +6 / ≤365 天 +3 |
+| 惩罚 | — | `status=dead` −15；`status=reported_broken` −6；每条失效报告再 −2（最多 −8） |
+
+- `sync / check / enrich / feedback / score` 以及 `build-site` 会自动重算并写入 `resources.score`；也可手动执行 `resource-radar score` 查看前 N 名预览；
+- 搜索默认按「关键词相关度 × 4 + 质量分」加权排序，且 `dead` 永远排在存活匹配之后；`sort=score`（CLI / API / MCP）与静态站「质量评分」排序按分数直接排序；
+- 静态站 `rankings.html` 提供综合高分榜 Top 50、分类榜每类前 5、来源数最多 Top 20、新收录 Top 20，并输出 `api/rankings.json`；`/api/stats` 体现评分覆盖（`scored / avg_score / max_score`）；
+- 不合规内容（影视追剧、gpt4free 类逆向 API）按关键词过滤，不进入榜单主推（仍保留在索引与搜索中）。
+
+## 众包提交与失效反馈
+
+仓库提供两个 GitHub Issue Forms（`.github/ISSUE_TEMPLATE/`）：
+
+- `submit-resource.yml`：提交资源（资源名称、资源链接、分类、一句话描述、免费额度说明、可选来源）；
+- `report-broken.yml`：失效反馈（资源链接、发生了什么）。
+
+站点每个资源详情页都有「报告失效」「提交新资源」按钮，指向 `DaBaoAgent/AlanBP` 的预填 issue 模板（`issues/new?template=...&title=...&url=...&body=...`）。维护者处理时把 issue 导出为 JSON 再运行：
+
+```powershell
+gh issue view 123 --repo DaBaoAgent/AlanBP --json title,body,labels,url > issue.json
+.\.venv\Scriptsesource-radar.exe feedback --issue-json issue.json
+```
+
+- 提交资源：以 `community` 来源幂等写入索引（同一 issue 重复处理返回 `duplicate`，不会重复建条目）；
+- 失效反馈：把对应资源标为 `reported_broken` 并累加 `broken_reports`（同一 issue 重放不会重复计数；未收录的链接只记入 `feedback` 表）；
+- 所有反馈落在 `feedback` 表（`key / kind / url / resource_id / issue_ref / payload / created_at`），`--form submit|broken` 可强制指定类型，默认按标题 / 标签 / 字段自动识别；
+- 没有启用自动写库的 workflow：处理由维护者手动执行并提交 PR，避免给 Actions 额外写权限。
 
 ## 接入 MCP
 
@@ -180,7 +226,7 @@ curl "http://127.0.0.1:8765/api/stats"
 
 | MCP 工具 | 作用 |
 | --- | --- |
-| `search_resources` | 搜本地资源索引，支持来源 / 分类 / 状态过滤与 stars / sources / recent / title 排序 |
+| `search_resources` | 搜本地资源索引，支持来源 / 分类 / 状态过滤与 relevance / score / stars / sources / recent / title 排序 |
 | `search_userscripts` | 搜 Greasy Fork（受阻时用本地缓存），失败时回退到本地脚本索引 |
 | `inspect_resource` | 查看资源详情与原始出处 |
 | `inspect_script` | 读取 Greasy Fork 脚本元数据并检查静态风险线索 |

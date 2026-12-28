@@ -87,11 +87,44 @@ Data-quality maintenance commands (all incremental and repeatable):
 .\.venv\Scripts\resource-radar.exe serve --port 8765 --mcp --mcp-port 8766
 ```
 
-- **Static site**: `index.html` search (Chinese keywords, category/source/status filters, sort by relevance/stars/sources/title), `cat/` and `src/` pages, one detail page per resource under `r/`, chunked `data/shard-XX.json` index, and a static JSON snapshot under `api/` (`stats.json`, `sources.json`, `categories.json`, `category/<slug>.json`).
+- **Static site**: `index.html` search (Chinese keywords, category/source/status filters, sort by relevance/score/stars/sources/title), `rankings.html` quality leaderboards (top 50 overall, top 5 per category, most sources, newest), `cat/` and `src/` pages, one detail page per resource under `r/` (with score and "report broken" / "submit resource" issue links), chunked `data/shard-XX.json` index (including `score`), and a static JSON snapshot under `api/` (`stats.json`, `sources.json`, `categories.json`, `category/<slug>.json`, `rankings.json`).
 - **Hosting**: live site <https://dabaoagent.github.io/AlanBP/> (repository `DaBaoAgent/AlanBP`). Push to `main` (or run the workflow manually) and `.github/workflows/pages.yml` runs tests → restores the index cache → `sync --enrich 1500` → rolling `check --limit 300` → `build-site` → saves the index cache → deploys to GitHub Pages once Settings → Pages uses GitHub Actions. `.github/workflows/sync.yml` runs daily restore → `sync --enrich 1000` → `check --limit 1500` → save, and uploads `sync-report / check-report / status-report` artifacts. Both workflows share one SQLite cache (`actions/cache`, key `resource-radar-db-<run_id>-<run_attempt>`, `restore-keys: resource-radar-db-`), so check results and GitHub metadata accumulate across runs and self-heal from an empty index if the cache is lost. The index is ~51 MB raw (~20 MB gzip), well under the 10 GB cache cap. Alternatively copy `dist/` to any static host.
 - **Link status**: `dead` links are downranked in default search and badged in the UI; the hero shows the number of probed resources plus the latest check date, and cards/detail pages show the last check date and reason (`timeout`, `dns`, `http_403`, …).
-- **JSON API**: `GET /api/search` (`q`, `source`, `category`, `status`, `sort`, `limit`, `offset`), `GET /api/resource` (`url` or `id`), `GET /api/stats`, `GET /api/sources`, `GET /api/health`. CORS `*` and a per-IP sliding-window rate limit (120 requests/minute by default, 429 with `Retry-After`).
-- **Remote MCP**: endpoint `http://127.0.0.1:8000/mcp` (stateless, JSON responses) and `GET /health`; point a remote MCP client at `{"mcpServers": {"resource-radar": {"url": "https://your-host/mcp"}}}`. Put it behind HTTPS and auth if exposed publicly.
+- **JSON API**: `GET /api/search` (`q`, `source`, `category`, `status` = ok/dead/unknown/reported_broken, `sort` = relevance/score/stars/sources/recent/title, `limit`, `offset`), `GET /api/resource` (`url` or `id`), `GET /api/stats` (includes `scored / avg_score / max_score`), `GET /api/sources`, `GET /api/health`. CORS `*` and a per-IP sliding-window rate limit (120 requests/minute by default, 429 with `Retry-After`).
+- **Remote MCP**: endpoint `http://127.0.0.1:8000/mcp` (stateless, JSON responses) and `GET /health` (always open for probes). Set `RESOURCE_RADAR_MCP_TOKEN` (or pass `--token` / `--mcp-token`) to require `Authorization: Bearer <token>` on every route except `/health`; missing or wrong tokens get `401` with `WWW-Authenticate: Bearer`. Without a token the server stays open for local use and logs a notice at startup. Example remote client: `{"mcpServers": {"resource-radar": {"url": "https://your-host/mcp", "headers": {"Authorization": "Bearer <token>"}}}}`. For public deployments always enable the token and put the service behind an HTTPS reverse proxy (Nginx / Caddy / Cloudflare Tunnel) that forwards the `Authorization` header.
+
+## Quality score (0–100) and leaderboards
+
+Every resource gets a `score` (implemented in `src/resource_radar/score.py`; the rules are also in its module docstring). Components are summed, penalties applied, then clamped to 0–100:
+
+| Component | Max | Rule |
+| --- | --- | --- |
+| Base | 5 | Every indexed resource |
+| GitHub Stars | 25 | 0 when unknown; otherwise `min(25, 5 × log10(stars + 1))` (log scale: ~5 at 10 stars, ~15 at 1k, ~25 at 100k) |
+| Multi-source | 20 | `min(20, 4 × source_count)` |
+| Link status | 15 | `ok` 15 / `unknown` 8 (neutral) / `reported_broken` 4 / `dead` 0 |
+| Metadata | 20 | license +6, free-tier note +5, description ≥ 20 chars +4, requires_card known +2, last commit +3 |
+| Activity | 15 | last commit ≤90d +9 / ≤365d +5 / ≤730d +2; last probe ≤90d +6 / ≤365d +3 |
+| Penalties | — | `dead` −15, `reported_broken` −6, −2 per broken report (max −8) |
+
+- Scores are recomputed and stored on `sync / check / enrich / feedback / score` and `build-site`; `resource-radar score` prints the top-N preview.
+- Default search blends `keyword relevance × 4 + score` and always places `dead` links below live matches; `sort=score` (CLI / API / MCP / static site) sorts by quality directly.
+- `rankings.html` lists top 50 overall, top 5 per category, top 20 by source count and top 20 newest, and `api/rankings.json` exposes the same data. `/api/stats` reports score coverage.
+- Non-compliant topics (pirated streaming, gpt4free-style reverse-engineered APIs) are filtered out of the leaderboards by keyword.
+
+## Crowdsourced submissions and broken-link reports
+
+Two GitHub Issue Forms live in `.github/ISSUE_TEMPLATE/`: `submit-resource.yml` (name, URL, category, one-line description, free-tier note, optional origin) and `report-broken.yml` (URL, symptom). Every detail page links to prefilled issues (`issues/new?template=...&title=...&url=...&body=...`). Maintainers export an issue and ingest it idempotently:
+
+```powershell
+gh issue view 123 --repo DaBaoAgent/AlanBP --json title,body,labels,url > issue.json
+.\.venv\Scriptsesource-radar.exe feedback --issue-json issue.json
+```
+
+- Submissions are added under the `community` source; replaying the same issue returns `duplicate` and creates nothing twice.
+- Broken reports flip the resource to `reported_broken` and bump `broken_reports` once per issue (unknown URLs are only logged in the `feedback` table).
+- All reports are stored in the `feedback` table; `--form submit|broken` forces the kind (auto-detected from title, labels or fields by default).
+- No auto-write workflow is enabled: maintainers run the command manually and open a PR, so Actions need no extra write permissions.
 
 ## Connect your agent
 
@@ -117,7 +150,7 @@ The MCP server uses local stdio. WAC-specific automatic registration is planned,
 
 | Tool | What it does |
 | --- | --- |
-| `search_resources` | Search indexed resources; filter by source/category/status, sort by relevance/stars/sources/recent/title |
+| `search_resources` | Search indexed resources; filter by source/category/status, sort by relevance/score/stars/sources/recent/title |
 | `search_userscripts` | Query Greasy Fork (cached when blocked), with local userscript-index fallback |
 | `inspect_resource` | Look up resource details and provenance |
 | `inspect_script` | Review script metadata and basic static warning signals |

@@ -5,6 +5,7 @@ import json
 import sys
 
 from .catalog import Catalog, SOURCES
+from .feedback import parse_issue
 
 
 def _serve(args) -> None:
@@ -30,7 +31,7 @@ def _serve(args) -> None:
     mcp_host = args.mcp_host or args.host
     print(f"Resource Radar MCP (streamable HTTP): http://{mcp_host}:{args.mcp_port}{args.mcp_path}", flush=True)
     try:
-        run_http(mcp_host, args.mcp_port, args.mcp_path)
+        run_http(mcp_host, args.mcp_port, args.mcp_path, token=getattr(args, "mcp_token", None))
     finally:
         server.shutdown()
         server.server_close()
@@ -50,10 +51,12 @@ def build_parser() -> argparse.ArgumentParser:
     serve.add_argument("--mcp-host", default="")
     serve.add_argument("--mcp-port", type=int, default=8766)
     serve.add_argument("--mcp-path", default="/mcp")
+    serve.add_argument("--mcp-token", default=None, help="MCP Bearer token（默认读取环境变量 RESOURCE_RADAR_MCP_TOKEN）")
     mcp_http = sub.add_parser("mcp-http", help="单独启动 MCP streamable HTTP 服务")
     mcp_http.add_argument("--host", default="127.0.0.1")
     mcp_http.add_argument("--port", type=int, default=8000)
     mcp_http.add_argument("--path", default="/mcp")
+    mcp_http.add_argument("--token", default=None, help="Bearer token（默认读取环境变量 RESOURCE_RADAR_MCP_TOKEN）")
     sub.add_parser("mcp", help="MCP stdio 模式（等同 python -m resource_radar.server）")
     build_site = sub.add_parser("build-site", help="从 SQLite 生成可离线搜索的静态站")
     build_site.add_argument("--out", default="dist")
@@ -71,7 +74,8 @@ def build_parser() -> argparse.ArgumentParser:
     search.add_argument("--source", default="")
     search.add_argument("--category", default="")
     search.add_argument("--status", default="")
-    search.add_argument("--sort", default="relevance", choices=["relevance", "stars", "sources", "recent", "title"])
+    search.add_argument("--sort", default="relevance",
+                        choices=["relevance", "score", "stars", "sources", "recent", "title"])
     search.add_argument("--limit", type=int, default=10)
     check = sub.add_parser("check")
     check.add_argument("--limit", type=int, default=200)
@@ -79,6 +83,12 @@ def build_parser() -> argparse.ArgumentParser:
     check.add_argument("--timeout", type=float, default=8.0)
     check.add_argument("--delay", type=float, default=0.5, help="Minimum seconds between requests to the same host")
     check.add_argument("--source", default="")
+    feedback = sub.add_parser("feedback", help="处理 GitHub Issue 表单（提交资源 / 失效反馈），幂等写入索引")
+    feedback.add_argument("--issue-json", required=True,
+                          help="GitHub issue JSON 文件（也可为仅含 body 的 JSON 或 Markdown 正文；- 表示标准输入）")
+    feedback.add_argument("--form", default="auto", choices=["auto", "submit", "broken"])
+    score = sub.add_parser("score", help="重算全部资源的 0–100 质量评分")
+    score.add_argument("--rank", type=int, default=10, help="输出前 N 条高分榜预览")
     return parser
 
 
@@ -98,7 +108,7 @@ def main():
         return
     if args.command == "mcp-http":
         from .server import run_http
-        run_http(args.host, args.port, args.path)
+        run_http(args.host, args.port, args.path, token=args.token)
         return
     if args.command == "mcp":
         from .server import main as run_server
@@ -134,6 +144,21 @@ def main():
             result = cat.enrich_github(args.limit, workers=args.workers)
         elif args.command == "reclassify":
             result = cat.reclassify()
+        elif args.command == "feedback":
+            if args.issue_json == "-":
+                raw = sys.stdin.read()
+            else:
+                with open(args.issue_json, encoding="utf-8") as handle:
+                    raw = handle.read()
+            parsed = parse_issue(raw, form=args.form)
+            result = cat.apply_feedback(parsed)
+            result["parsed"] = parsed
+        elif args.command == "score":
+            result = cat.recompute_scores()
+            result["top"] = [{"title": r["title"], "score": r["score"], "category": r["category"],
+                              "source_count": r["source_count"], "github_stars": r["github_stars"],
+                              "status": r["status"]}
+                             for r in cat.rankings(limit=args.rank)["overall"]]
         else:
             result = cat.status()
         print(json.dumps(result, ensure_ascii=False, indent=2))

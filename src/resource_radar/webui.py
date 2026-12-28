@@ -14,6 +14,7 @@ STYLE = r"""
     --ok: #86efac; --ok-bg: #12351f; --dead: #fca5a5; --dead-bg: #3f1717;
     --unknown: #cbd5e1; --unknown-bg: #2a3448; --shadow: none;
   }
+  .badge.score { background: #4a3712; color: #fcd34d; }
 }
 * { box-sizing: border-box; }
 html { -webkit-text-size-adjust: 100%; }
@@ -59,6 +60,12 @@ button:hover { filter: brightness(1.06); }
 .badge.dead { background: var(--dead-bg); color: var(--dead); }
 .badge.unknown { background: var(--unknown-bg); color: var(--unknown); }
 .badge.plain { background: transparent; border: 1px solid var(--line); color: var(--muted); }
+.badge.score { background: #fef3c7; color: #92400e; }
+.badge.reported_broken { background: var(--dead-bg); color: var(--dead); }
+.actions { display: flex; flex-wrap: wrap; gap: 8px; margin: 10px 0 4px; }
+.btn-ghost { display: inline-block; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 6px 12px; font-size: 13px; color: var(--accent); }
+.btn-ghost:hover { border-color: var(--accent); text-decoration: none; }
+.hero-links { margin-top: 10px; font-size: 13.5px; }
 .stars { color: #b45309; }
 #more { display: block; margin: 14px auto 0; background: var(--panel); color: var(--accent); border: 1px solid var(--line); }
 .empty { text-align: center; color: var(--muted); padding: 36px 12px; }
@@ -125,7 +132,7 @@ APP_JS = r"""
       if (!s.count) return;
       var o = document.createElement('option'); o.value = s.key; o.textContent = s.label + '（' + fmtNum(s.count) + '）'; src.appendChild(o);
     });
-    st.innerHTML = '<option value="">全部状态</option><option value="ok">可访问</option><option value="unknown">未检查</option><option value="dead">疑似失效</option>';
+    st.innerHTML = '<option value="">全部状态</option><option value="ok">可访问</option><option value="unknown">未检查</option><option value="dead">疑似失效</option><option value="reported_broken">被举报失效</option>';
   }
 
   function applyUrl() {
@@ -216,10 +223,11 @@ APP_JS = r"""
     }
     var sort = state.sort;
     out.sort(function (a, b) {
+      if (sort === 'score') return ((b.row[14] || 0) - (a.row[14] || 0)) || (b.score - a.score) || (b.row[1] || '').localeCompare(a.row[1] || '', 'zh-CN');
       if (sort === 'stars') return ((b.row[7] == null ? -1 : b.row[7]) - (a.row[7] == null ? -1 : a.row[7])) || (b.score - a.score) || (b.row[1] || '').localeCompare(a.row[1] || '', 'zh-CN');
       if (sort === 'sources') return ((b.row[5] || []).length - (a.row[5] || []).length) || (b.score - a.score) || (b.row[1] || '').localeCompare(a.row[1] || '', 'zh-CN');
       if (sort === 'title') return (a.row[1] || '').localeCompare(b.row[1] || '', 'zh-CN') || (b.score - a.score);
-      return (b.score - a.score) || (b.row[1] || '').localeCompare(a.row[1] || '', 'zh-CN');
+      return ((b.score * 4 + (b.row[14] || 0)) - (a.score * 4 + (a.row[14] || 0))) || (b.row[1] || '').localeCompare(a.row[1] || '', 'zh-CN');
     });
     return out;
   }
@@ -229,7 +237,7 @@ APP_JS = r"""
     var id = esc(r[0]);
     var cat = esc(r[4]);
     var status = r[6] || 'unknown';
-    var statusLabel = status === 'ok' ? '可访问' : status === 'dead' ? '疑似失效' : '未检查';
+    var statusLabel = status === 'ok' ? '可访问' : status === 'dead' ? '疑似失效' : status === 'reported_broken' ? '被举报失效' : '未检查';
     var srcs = (r[5] || []).map(function (idx) {
       var s = meta.sources[idx];
       return s ? '<a class="badge plain" href="src/' + esc(s.key) + '.html" data-src="' + idx + '">' + esc(s.label) + '</a>' : '';
@@ -238,10 +246,11 @@ APP_JS = r"""
     var license = r[8] ? '<span>协议 ' + esc(r[8]) + '</span>' : '';
     var free = r[10] ? '<span>' + esc(r[10]) + '</span>' : '';
     var checked = r[12] ? '<span>检查于 ' + esc(fmtDate(r[12])) + '</span>' : '';
+    var quality = r[14] ? '<span class="badge score">评分 ' + esc(r[14]) + '</span>' : '';
     return '<article class="card">' +
       '<h3><a href="r/' + id + '.html">' + esc(r[1]) + '</a>' +
       '<a class="badge" href="cat/' + cat + '.html">' + esc(catLabel(r[4])) + '</a>' +
-      '<span class="badge ' + esc(status) + '">' + statusLabel + '</span></h3>' +
+      '<span class="badge ' + esc(status) + '">' + statusLabel + '</span>' + quality + '</h3>' +
       (r[2] ? '<p class="desc">' + esc(r[2]) + '</p>' : '') +
       '<div class="meta"><span>' + esc(host(r[3])) + '</span>' + stars + license + free + srcs + checked + '</div>' +
       '</article>';
@@ -292,6 +301,7 @@ APP_JS = r"""
         '<span class="chip">分类 <b>' + fmtNum(meta.categories.length) + '</b></span>' +
         '<span class="chip">已探活 <b>' + fmtNum(meta.checked || 0) + '</b>' +
         (meta.last_checked ? ' · 最近 ' + esc(fmtDate(meta.last_checked)) : '') + '</span>' +
+        '<span class="chip">平均质量分 <b>' + (meta.avg_score == null ? '—' : esc(meta.avg_score)) + '</b></span>' +
         '<span class="chip">数据快照 <b>' + esc(meta.generated_at) + '</b></span>';
       $('q').addEventListener('input', schedule);
       ['f-category', 'f-source', 'f-status', 'f-sort'].forEach(function (id) { $(id).addEventListener('change', run); });

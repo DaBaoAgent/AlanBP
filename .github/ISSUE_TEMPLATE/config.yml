@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Resource Radar 资源雷达（在线站点）
+    url: https://dabaoagent.github.io/AlanBP/
+    about: 浏览已收录资源、质量榜单与分类榜单
+  - name: Resource Radar 仓库主页
+    url: https://github.com/DaBaoAgent/AlanBP
+    about: 查看索引说明、评分规则与使用文档

@@ -1,0 +1,69 @@
+name: 提交资源
+description: 推荐一个免费 / 白嫖 / 开源的网络资源（AI 模型、API、域名、云服务、软件、学习资源等）
+title: "[提交资源] "
+labels: ["submission"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        请尽量填写完整；提交后会由维护者用 `resource-radar feedback --issue-json` 幂等写入索引（来源记 `community`）。
+        请只提供标题 + 链接 + 简介 + 出处，不要粘贴大段受版权保护的正文。
+  - type: input
+    id: title
+    attributes:
+      label: 资源名称
+      placeholder: 例如 Ollama
+    validations:
+      required: true
+  - type: input
+    id: url
+    attributes:
+      label: 资源链接
+      placeholder: https://...
+    validations:
+      required: true
+  - type: dropdown
+    id: category
+    attributes:
+      label: 分类
+      options:
+        - ai-models
+        - api
+        - mcp
+        - domain
+        - hosting
+        - server
+        - cloud
+        - userscript
+        - software
+        - learning
+        - dev-tools
+        - selfhosted
+        - media
+        - security
+        - finance
+        - design
+        - productivity
+        - student
+        - other
+  - type: textarea
+    id: description
+    attributes:
+      label: 一句话描述
+      placeholder: 它能做什么、适合谁
+    validations:
+      required: true
+  - type: textarea
+    id: free_tier
+    attributes:
+      label: 免费额度说明
+      placeholder: 例如 每月 100 万 tokens 免费、永久免费 1 核 512MB 等
+    validations:
+      required: true
+  - type: input
+    id: origin
+    attributes:
+      label: 来源 / 出处（可选）
+      placeholder: 官方文档、活动页或推荐来源
+    validations:
+      required: false

@@ -1,0 +1,19 @@
+name: 失效反馈
+description: 报告已收录资源打不开、404、停止免费或跳转到其他内容
+title: "[失效反馈] "
+labels: ["broken"]
+body:
+  - type: input
+    id: url
+    attributes:
+      label: 资源链接
+      placeholder: https://...（尽量填写索引里的原始链接）
+    validations:
+      required: true
+  - type: textarea
+    id: symptom
+    attributes:
+      label: 发生了什么
+      placeholder: 例如 404、域名过期、已改为收费、需要登录或不再提供免费额度
+    validations:
+      required: true

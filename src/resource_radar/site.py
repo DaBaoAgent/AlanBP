@@ -8,15 +8,17 @@ import shutil
 import time
 from datetime import datetime, timezone
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 
 from . import webui
-from .catalog import SOURCES, TAXONOMY, Catalog
+from .catalog import COMMUNITY_SOURCE, SOURCES, TAXONOMY, Catalog
 
 SHARD_SIZE = 4000
 MARKER_FILE = ".resource-radar-site"
 FIELDS = ["id", "title", "desc", "url", "category", "sources", "status", "stars",
-          "license", "source_count", "free_tier", "requires_card", "checked_at", "last_seen"]
+          "license", "source_count", "free_tier", "requires_card", "checked_at", "last_seen", "score"]
+REPO = "DaBaoAgent/AlanBP"
+ISSUES_NEW = f"https://github.com/{REPO}/issues/new"
 
 CATEGORY_LABELS = {
     "ai-models": "AI 模型", "api": "免费 API", "mcp": "MCP 服务", "domain": "免费域名",
@@ -39,8 +41,9 @@ SOURCE_LABELS = {
     "scriptcat": "ScriptCat", "openuserjs": "OpenUserJS", "userscripts_xiu2": "XIU2 脚本",
     "userscripts_hoothin": "hoothin 脚本", "userscripts_ipcjs": "ipcjs 脚本",
     "userscripts_chinagodman": "ChinaGodMan 脚本",
+    "community": "社区提交",
 }
-STATUS_LABELS = {"ok": "可访问", "unknown": "未检查", "dead": "疑似失效"}
+STATUS_LABELS = {"ok": "可访问", "unknown": "未检查", "dead": "疑似失效", "reported_broken": "被举报失效"}
 REASON_LABELS = {
     "timeout": "请求超时", "dns": "域名解析失败", "connection": "连接失败", "tls": "TLS 证书错误",
     "redirect_loop": "重定向过多", "invalid_url": "链接格式无效", "request_failed": "请求失败",
@@ -82,7 +85,7 @@ def source_label(key: str) -> str:
 
 def _layout(title: str, body: str, prefix: str = "", active: str = "", scripts: str = "") -> str:
     links = (("search", "index.html", "搜索"), ("categories", "categories.html", "分类"),
-             ("sources", "sources.html", "来源"))
+             ("rankings", "rankings.html", "榜单"), ("sources", "sources.html", "来源"))
     nav = "".join(
         '<a class="active" href="{0}{1}">{2}</a>'.format(prefix, href, label) if key == active
         else '<a href="{0}{1}">{2}</a>'.format(prefix, href, label)
@@ -110,6 +113,8 @@ def _badges(rec: dict, prefix: str) -> str:
         parts.append(f'<span class="stars">★ {rec["stars"]:,}</span>')
     if rec["license"]:
         parts.append(f'<span class="badge plain">{_esc(rec["license"])}</span>')
+    if rec.get("score"):
+        parts.append(f'<span class="badge score">评分 {int(rec["score"])}</span>')
     if rec["source_count"]:
         parts.append(f'<span>{rec["source_count"]} 个来源</span>')
     for key in rec["sources"]:
@@ -125,6 +130,23 @@ def _list_row(rec: dict, prefix: str, section: str = "") -> str:
             f'<span>{_esc(urlsplit(rec["url"]).hostname or "")}</span></div></a>')
 
 
+def _ranking_row(rank: int, entry: dict, prefix: str = "") -> str:
+    desc = f'<p>{_esc(entry["description"])}</p>' if entry.get("description") else ""
+    stars = f'<span class="stars">★ {entry["github_stars"]:,}</span>' if entry.get("github_stars") else ""
+    return (f'<a class="row" href="{prefix}r/{_esc(entry["id"])}.html">'
+            f'<strong>#{rank} {_esc(entry["title"])}</strong>{desc}'
+            f'<div class="meta"><span class="badge score">评分 {int(entry.get("score") or 0)}</span>'
+            f'<span class="badge">{_esc(category_label(entry["category"]))}</span>{stars}'
+            f'<span>{entry["source_count"]} 个来源</span>'
+            f'<span class="badge {_esc(entry.get("status") or "unknown")}">'
+            f'{_esc(STATUS_LABELS.get(entry.get("status"), "未检查"))}</span>'
+            f'<span>{_esc(urlsplit(entry["url"]).hostname or "")}</span></div></a>')
+
+
+def _rank_list(entries: list[dict], prefix: str = "") -> str:
+    return "".join(_ranking_row(i, entry, prefix) for i, entry in enumerate(entries, 1))
+
+
 def _detail_page(rec: dict, generated_at: str) -> str:
     cat = _esc(rec["category"])
     free_tier = rec["free_tier"] or "—"
@@ -135,11 +157,13 @@ def _detail_page(rec: dict, generated_at: str) -> str:
                  f'{" · 原因：" + _esc(reason_label(rec.get("check_reason", ""))) if rec.get("check_reason") else ""}'
                  f'{" · 检查于 " + _date(rec["checked_at"]) if rec["checked_at"] else ""}'),
         ("GitHub Stars", f'{rec["stars"]:,}' if rec["stars"] is not None else "—"),
+        ("质量评分", f'{int(rec.get("score") or 0)} / 100'),
         ("开源协议", _esc(rec["license"] or "未声明")),
         ("最近提交", _esc(rec["last_commit"] or "—")),
         ("免费额度", _esc(free_tier)),
         ("需要信用卡", requires_card),
         ("收录来源数", str(rec["source_count"])),
+        ("失效报告数", str(rec.get("broken_reports") or 0)),
         ("首次收录", _date(rec["first_seen"]) or "—"),
         ("最近发现", _date(rec["last_seen"]) or "—"),
         ("资源 ID", f'<code>{_esc(rec["id"])}</code>'),
@@ -157,6 +181,15 @@ def _detail_page(rec: dict, generated_at: str) -> str:
             f'<td>{origin_cell}</td>'
             "</tr>")
     rows = "".join(table_rows)
+    report_title = quote(f"[失效反馈] {rec['title'][:80]}")
+    report_body = quote(f"资源链接：{rec['url']}\n\n现象：（请描述打不开 / 404 / 收费 / 需要登录等）")
+    report_link = (f"{ISSUES_NEW}?template=report-broken.yml&title={report_title}"
+                   f"&url={quote(rec['url'], safe='')}&body={report_body}")
+    submit_title = quote("[提交资源] 我推荐一个新资源")
+    submit_link = f"{ISSUES_NEW}?template=submit-resource.yml&title={submit_title}"
+    actions = (f'<div class="actions"><a class="btn-ghost" href="{_esc(report_link)}" rel="noopener" target="_blank">'
+               f'报告失效</a><a class="btn-ghost" href="{_esc(submit_link)}" rel="noopener" target="_blank">'
+               f'提交新资源</a></div>')
     body = (
         f'<nav class="crumbs"><a href="../index.html">首页</a> / <a href="../categories.html">分类</a> / '
         f'<a href="../cat/{cat}.html">{_esc(category_label(rec["category"]))}</a></nav>\n'
@@ -165,6 +198,7 @@ def _detail_page(rec: dict, generated_at: str) -> str:
         f'<div class="meta">{_badges(rec, "../")}</div>\n'
         f'<p class="desc">{_esc(rec["desc"] or "该来源未提供摘要。")}</p>\n'
         f'<div class="facts">{fact_html}</div>\n'
+        f'{actions}\n'
         f'<h2>收录来源与原始章节（{len(rec["occ"])}）</h2>\n'
         '<div style="overflow-x:auto"><table><thead><tr><th>来源</th><th>原始章节</th><th>原始标题</th><th>出处文件</th></tr></thead>'
         f'<tbody>{rows}</tbody></table></div>\n'
@@ -206,12 +240,16 @@ def build_site(db_path=None, out_dir: str | Path = "dist") -> dict:
 
     catalog = Catalog(db_path)
     try:
+        if catalog.count():
+            catalog.recompute_scores()
         stats = catalog.stats()
         source_rows = catalog.sources_overview()
+        ranked = catalog.rankings(limit=50) if catalog.count() else {
+            "overall": [], "by_category": {}, "most_sources": [], "newest": [], "eligible": 0}
         rows = catalog.db.execute(
             "SELECT id,url,title,description,category,free_tier,requires_card,status,checked_at,check_reason,"
-            "github_stars,license,last_commit,source_count,first_seen,last_seen FROM resources "
-            "ORDER BY category, source_count DESC, COALESCE(github_stars, -1) DESC, title COLLATE NOCASE"
+            "github_stars,license,last_commit,source_count,first_seen,last_seen,score,broken_reports FROM resources "
+            "ORDER BY category, score DESC, source_count DESC, COALESCE(github_stars, -1) DESC, title COLLATE NOCASE"
         ).fetchall()
         occ: dict[str, list[tuple]] = {}
         for item in catalog.db.execute(
@@ -225,11 +263,6 @@ def build_site(db_path=None, out_dir: str | Path = "dist") -> dict:
         raise ValueError("索引为空（0 条资源），未生成站点；请先执行 sync 写入数据")
     _prepare_out(out)
 
-    source_keys = list(SOURCES)
-    source_index = {key: i for i, key in enumerate(source_keys)}
-    source_label_map = {key: source_label(key) for key in source_keys}
-    source_counts = {row["source"]: row["resources"] for row in source_rows}
-
     records: list[dict] = []
     for row in rows:
         prov = occ.get(row["id"], [])
@@ -242,14 +275,27 @@ def build_site(db_path=None, out_dir: str | Path = "dist") -> dict:
             "source_count": row["source_count"] or len(sources), "free_tier": row["free_tier"] or "",
             "requires_card": row["requires_card"], "checked_at": row["checked_at"],
             "check_reason": row["check_reason"] or "",
+            "score": row["score"] or 0, "broken_reports": row["broken_reports"] or 0,
             "first_seen": row["first_seen"], "last_seen": row["last_seen"], "occ": prov,
         })
+
+    source_keys = list(SOURCES)
+    community_count = sum(1 for rec in records if COMMUNITY_SOURCE in rec["sources"])
+    if community_count:
+        source_keys.append(COMMUNITY_SOURCE)
+        source_rows = list(source_rows) + [{
+            "source": COMMUNITY_SOURCE, "origin": f"https://github.com/{REPO}/issues",
+            "kind": "github_issues", "resources": community_count,
+            "updated": stats.get("last_sync"), "imported": community_count, "error": ""}]
+    source_index = {key: i for i, key in enumerate(source_keys)}
+    source_label_map = {key: source_label(key) for key in source_keys}
+    source_counts = {row["source"]: row["resources"] for row in source_rows}
 
     def compact(rec: dict) -> list:
         return [rec["id"], rec["title"], rec["desc"], rec["url"], rec["category"],
                 [source_index.get(s, -1) for s in rec["sources"] if s in source_index],
                 rec["status"], rec["stars"], rec["license"], rec["source_count"], rec["free_tier"],
-                rec["requires_card"], rec["checked_at"], rec["last_seen"]]
+                rec["requires_card"], rec["checked_at"], rec["last_seen"], rec["score"]]
 
     category_counts: dict[str, int] = {}
     for rec in records:
@@ -271,6 +317,7 @@ def build_site(db_path=None, out_dir: str | Path = "dist") -> dict:
         "generated_at": generated_at, "resources": len(records), "occurrences": stats["occurrences"],
         "checked": stats["checked"], "last_checked": stats["last_checked"],
         "with_stars": stats["with_stars"],
+        "scored": stats.get("scored"), "avg_score": stats.get("avg_score"),
         "shard_size": SHARD_SIZE, "shards": shard_names, "fields": FIELDS,
         "categories": category_meta, "sources": source_meta, "statuses": stats["statuses"],
     }
@@ -289,6 +336,15 @@ def build_site(db_path=None, out_dir: str | Path = "dist") -> dict:
         {"generated_at": generated_at, "categories": category_meta, "total": len(records)},
         ensure_ascii=False, indent=2))
     written.append("api/categories.json")
+    total_bytes += _write_file(out / "api" / "rankings.json", json.dumps({
+        "generated_at": generated_at,
+        "score_rule": "基础 5 + GitHub Stars 对数最多 25 + 多源收录最多 20 + 链接状态最多 15 + "
+                      "元数据完整度最多 20 + 活跃度最多 15 - 失效惩罚（dead -15 / 被举报 -6 及每条 -2）；"
+                      "影视追剧与 gpt4free 类逆向 API 不进入榜单。",
+        "overall": ranked["overall"], "by_category": ranked["by_category"],
+        "most_sources": ranked["most_sources"], "newest": ranked["newest"],
+    }, ensure_ascii=False, indent=2))
+    written.append("api/rankings.json")
 
     by_category: dict[str, list[dict]] = {}
     by_source: dict[str, list[dict]] = {}
@@ -357,7 +413,7 @@ def build_site(db_path=None, out_dir: str | Path = "dist") -> dict:
         body = (
             f'<nav class="crumbs"><a href="../index.html">首页</a> / 分类</nav>\n'
             f'<section class="hero"><h1>{_esc(item["label"])} <span class="badge plain">{_esc(key)}</span></h1>'
-            f'<p>共 {len(recs):,} 条资源，按来源数与星标排序。'
+            f'<p>共 {len(recs):,} 条资源，按质量综合评分排序。'
             f'在 <a href="../index.html?category={_esc(key)}">搜索页筛选此分类</a>。</p></section>\n'
             f'<div class="list">{listing}</div>'
         )
@@ -396,6 +452,30 @@ def build_site(db_path=None, out_dir: str | Path = "dist") -> dict:
         )
         total_bytes += _write_file(out / "src" / f"{key}.html", _layout(source_label_map.get(key, key), body, prefix="../", active="sources"))
         written.append(f"src/{key}.html")
+
+    # Rankings page (quality leaderboards).
+    category_boards = "".join(
+        f'<h2>{_esc(category_label(key))} <span class="badge plain">{_esc(key)}</span></h2>'
+        f'<div class="list">{_rank_list(entries, "../")}</div>'
+        for key, entries in ranked["by_category"].items())
+    rankings_body = (
+        '<section class="hero"><h1>资源质量榜单</h1>'
+        f'<p>基于 0–100 质量评分：GitHub Stars（对数）、多源收录、链接状态、元数据完整度与活跃度；'
+        f'影视追剧、gpt4free 类逆向 API 不进榜单。共 {ranked["eligible"]:,} 条可参与排名，'
+        f'快照生成于 {_esc(generated_at)}。</p>'
+        '<p class="note">评分只是聚合目录元数据的参考，不代表安全或授权认可；'
+        '数据来自 <a href="api/rankings.json">api/rankings.json</a>。</p></section>\n'
+        '<h2>综合高分榜 Top 50</h2>'
+        f'<div class="list">{_rank_list(ranked["overall"], "../")}</div>\n'
+        '<h2>来源数最多 Top 20</h2>'
+        f'<div class="list">{_rank_list(ranked["most_sources"], "../")}</div>\n'
+        '<h2>新收录 Top 20</h2>'
+        f'<div class="list">{_rank_list(ranked["newest"], "../")}</div>\n'
+        '<h2>分类榜（每类前 5）</h2>'
+        f'{category_boards}'
+    )
+    total_bytes += _write_file(out / "rankings.html", _layout("资源质量榜单", rankings_body, prefix="../", active="rankings"))
+    written.append("rankings.html")
 
     # Detail pages for every resource.
     detail_dir = out / "r"

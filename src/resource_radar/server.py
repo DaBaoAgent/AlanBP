@@ -2,7 +2,11 @@
 
 from __future__ import annotations
 
+import hmac
+import os
+
 from mcp.server import MCPServer
+from starlette.datastructures import Headers
 from starlette.requests import Request
 from starlette.responses import JSONResponse
 
@@ -24,7 +28,7 @@ async def health(request: Request) -> JSONResponse:
 def search_resources(query: str = "", source: str = "", limit: int = 10, category: str = "",
                      status: str = "", sort: str = "relevance") -> dict:
     """Search the multi-source indexed catalog (APIs, MCP servers, LLM APIs, self-hosted, userscripts, Chinese lists).
-    Filters: source, category (taxonomy), status (ok/dead/unknown). Sort: relevance (default, dead links downranked and multi-source boosted), stars, sources, recent, title."""
+    Filters: source, category (taxonomy), status (ok/dead/unknown/reported_broken). Sort: relevance (default, blends keyword match with the 0-100 quality score), score, stars, sources, recent, title."""
     catalog = Catalog()
     try:
         return {"query": query, "results": catalog.search(query, source, limit, category=category, status=status, sort=sort),
@@ -107,10 +111,59 @@ def source_status() -> dict:
         catalog.close()
 
 
-def run_http(host: str = "127.0.0.1", port: int = 8000, path: str = "/mcp") -> None:
+def resolve_token(token: str | None = None) -> str:
+    """Resolve the optional MCP bearer token from --token or RESOURCE_RADAR_MCP_TOKEN."""
+    value = token if token is not None else os.environ.get("RESOURCE_RADAR_MCP_TOKEN", "")
+    return (value or "").strip()
+
+
+class BearerAuthMiddleware:
+    """ASGI guard: require a matching Authorization: Bearer token except on /health."""
+
+    def __init__(self, app, token: str, exempt_paths=("/health",)):
+        self.app = app
+        self.token = token
+        self.exempt_paths = set(exempt_paths)
+
+    async def __call__(self, scope, receive, send):
+        if scope.get("type") == "http" and self.token:
+            path = (scope.get("path") or "/").rstrip("/") or "/"
+            if path not in self.exempt_paths:
+                headers = Headers(scope=scope)
+                scheme, _, provided = (headers.get("authorization") or "").partition(" ")
+                expected = self.token.encode("utf-8")
+                if scheme.lower() != "bearer" or not hmac.compare_digest(provided.strip().encode("utf-8"), expected):
+                    response = JSONResponse(
+                        {"error": "unauthorized", "hint": "需要请求头 Authorization: Bearer <token>"},
+                        status_code=401,
+                        headers={"WWW-Authenticate": "Bearer"})
+                    await response(scope, receive, send)
+                    return
+        await self.app(scope, receive, send)
+
+
+def build_http_app(path: str = "/mcp", token: str | None = None, host: str = "127.0.0.1"):
+    """Build the streamable-HTTP Starlette app, wrapped with bearer auth when a token is set."""
+    app = mcp.streamable_http_app(streamable_http_path=path, stateless_http=True, json_response=True, host=host)
+    resolved = resolve_token(token)
+    return BearerAuthMiddleware(app, resolved) if resolved else app
+
+
+def run_http(host: str = "127.0.0.1", port: int = 8000, path: str = "/mcp",
+             token: str | None = None) -> None:
     """Serve the same MCP tools over streamable HTTP (stateless JSON responses)."""
-    mcp.run(transport="streamable-http", host=host, port=port, streamable_http_path=path,
-            stateless_http=True, json_response=True)
+    import anyio
+    import uvicorn
+
+    resolved = resolve_token(token)
+    app = build_http_app(path=path, token=resolved, host=host)
+    if resolved:
+        print(f"Resource Radar MCP 鉴权已启用：POST {path} 需要 Authorization: Bearer <token>；GET /health 保持开放", flush=True)
+    else:
+        print("Resource Radar MCP 未启用鉴权（未设置 RESOURCE_RADAR_MCP_TOKEN 或 --token）；"
+              "仅建议本机/内网使用，公网部署请配置 token 并置于 HTTPS 反向代理之后", flush=True)
+    config = uvicorn.Config(app, host=host, port=port, log_level=mcp.settings.log_level.lower())
+    anyio.run(uvicorn.Server(config).serve)
 
 
 def main() -> None:
