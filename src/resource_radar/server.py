@@ -15,7 +15,7 @@ mcp = MCPServer("Resource Radar", instructions=(
 
 @mcp.tool()
 def search_resources(query: str, source: str = "", limit: int = 10) -> dict:
-    """Search indexed FMHY/Awesome/selfhosted/free-tier resources, with provenance."""
+    """Search the multi-source indexed catalog (APIs, MCP servers, LLM APIs, self-hosted, Chinese lists), with provenance."""
     catalog = Catalog()
     try:
         return {"query": query, "results": catalog.search(query, source, limit), "total_indexed": catalog.count()}
@@ -65,11 +65,14 @@ def compare_resources(urls: list[str]) -> dict:
 
 
 @mcp.tool()
-def sync_sources(sources: list[str] | None = None) -> dict:
-    """Download bounded official Markdown indexes into local SQLite; never install content."""
+def sync_sources(sources: list[str] | None = None, enrich: int = 0) -> dict:
+    """Download bounded official indexes into local SQLite; never install content."""
     catalog = Catalog()
     try:
-        return {"runs": catalog.sync(sources), "indexed": catalog.count()}
+        result = {"runs": catalog.sync(sources), "indexed": catalog.count()}
+        if enrich:
+            result["github_enrichment"] = catalog.enrich_github(enrich)
+        return result
     finally:
         catalog.close()
 

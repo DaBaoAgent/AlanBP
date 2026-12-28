@@ -21,6 +21,8 @@ def main():
     sub.add_parser("status")
     sync = sub.add_parser("sync")
     sync.add_argument("sources", nargs="*", choices=list(SOURCES))
+    sync.add_argument("--enrich", type=int, default=0,
+                      help="Bounded GitHub API enrichment requests for unenriched repo links")
     search = sub.add_parser("search")
     search.add_argument("query")
     search.add_argument("--source", default="")
@@ -33,7 +35,10 @@ def main():
     cat = Catalog()
     try:
         if args.command == "sync":
-            result = cat.sync(args.sources)
+            runs = cat.sync(args.sources)
+            result = {"runs": runs, "indexed": cat.count()}
+            if args.enrich:
+                result["github_enrichment"] = cat.enrich_github(args.enrich)
         elif args.command == "search":
             result = cat.search(args.query, args.source, args.limit)
         else:

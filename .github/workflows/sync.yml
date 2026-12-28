@@ -1,0 +1,40 @@
+name: Daily resource sync
+
+on:
+  schedule:
+    - cron: "30 19 * * *"
+  workflow_dispatch:
+    inputs:
+      enrich:
+        description: "Number of GitHub API enrichment requests"
+        required: false
+        default: "300"
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+      - name: Install
+        run: python -m pip install -e .
+      - name: Unit tests
+        run: python -m unittest discover -s tests
+      - name: Sync catalog
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RESOURCE_RADAR_DB: ${{ runner.temp }}/resource-radar/index.sqlite3
+        run: |
+          python -m resource_radar.cli sync --enrich "${{ github.event.inputs.enrich || '300' }}" | tee sync-report.json
+      - name: Upload sync report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: sync-report
+          path: sync-report.json
+          if-no-files-found: ignore

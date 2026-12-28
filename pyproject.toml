@@ -8,7 +8,7 @@ version = "0.1.0"
 description = "Find better tools, faster: a local-first MCP index of curated resources and userscripts"
 readme = "README.md"
 requires-python = ">=3.11"
-dependencies = ["mcp>=2.0,<3", "requests>=2.31,<3"]
+dependencies = ["mcp>=2.0,<3", "requests>=2.31,<3", "pyyaml>=6,<7"]
 
 [project.scripts]
 resource-radar = "resource_radar.cli:main"
