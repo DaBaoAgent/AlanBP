@@ -9,12 +9,19 @@ on:
         description: "Number of GitHub API enrichment requests"
         required: false
         default: "1000"
+      check_limit:
+        description: "Rolling link-health check batch size"
+        required: false
+        default: "1500"
 
 jobs:
   sync:
     runs-on: ubuntu-latest
     permissions:
       contents: read
+    concurrency:
+      group: resource-radar-db
+      cancel-in-progress: false
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -25,6 +32,13 @@ jobs:
         run: python -m pip install -e .
       - name: Unit tests
         run: python -m unittest discover -s tests
+      - name: Restore index state
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/resource-radar
+          key: resource-radar-db-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            resource-radar-db-
       - name: Sync catalog
         shell: bash
         env:
@@ -39,11 +53,39 @@ jobs:
           RESOURCE_RADAR_DB: ${{ runner.temp }}/resource-radar/index.sqlite3
         run: |
           set -o pipefail
-          python -m resource_radar.cli check --limit 1500 --workers 12 | tee check-report.json
+          python -m resource_radar.cli check --limit "${{ github.event.inputs.check_limit || '1500' }}" --workers 12 | tee check-report.json
+      - name: Report index stats
+        if: always()
+        shell: bash
+        env:
+          RESOURCE_RADAR_DB: ${{ runner.temp }}/resource-radar/index.sqlite3
+        run: |
+          set -o pipefail
+          if [ -f "$RESOURCE_RADAR_DB" ]; then
+            python -m resource_radar.cli status | tee status-report.json
+          fi
       - name: Upload sync report
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: sync-report
-          path: sync-report.json
+          path: |
+            sync-report.json
+            check-report.json
+            status-report.json
           if-no-files-found: ignore
+      - name: Detect index file
+        id: index-db
+        if: always()
+        shell: bash
+        run: |
+          if [ -f "${{ runner.temp }}/resource-radar/index.sqlite3" ]; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+            ls -lh "${{ runner.temp }}/resource-radar/index.sqlite3"
+          fi
+      - name: Save index state
+        if: always() && steps.index-db.outputs.exists == 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/resource-radar
+          key: resource-radar-db-${{ github.run_id }}-${{ github.run_attempt }}

@@ -148,6 +148,7 @@ RESOURCE_COLUMNS = {
     "last_commit": "TEXT NOT NULL DEFAULT ''",
     "source_count": "INTEGER NOT NULL DEFAULT 0",
     "check_reason": "TEXT NOT NULL DEFAULT ''",
+    "enriched_at": "INTEGER",
 }
 OCCURRENCE_COLUMNS = {
     "section": "TEXT NOT NULL DEFAULT ''",
@@ -648,6 +649,8 @@ class Catalog:
         Incremental: only rows with github_stars IS NULL are considered, and rows sharing
         the same repository are resolved with a single API call. Bounded by `limit` API
         requests and resilient to rate limits (returns remaining quota / reset time).
+        Rows are ordered by `enriched_at` so attempts rotate across runs and unresolved
+        repos (404s etc.) do not block fresh ones.
         """
         limit = max(0, min(int(limit or 0), 5000))
         if not limit:
@@ -655,7 +658,7 @@ class Catalog:
         token = os.environ.get("GITHUB_TOKEN", "") if token is None else token
         rows = self.db.execute(
             "SELECT id, url FROM resources WHERE github_stars IS NULL AND url LIKE 'https://github.com/%' "
-            "ORDER BY last_seen DESC").fetchall()
+            "ORDER BY COALESCE(enriched_at, 0) ASC, last_seen DESC").fetchall()
         repo_to_ids: dict[str, list[str]] = {}
         for row in rows:
             repo = self.github_repo_of(row["url"])
@@ -718,23 +721,28 @@ class Catalog:
         attempted = 0
         updated = 0
         resolved = 0
+        stamp = int(time.time())
         with ThreadPoolExecutor(max_workers=workers) as pool:
             for outcome in pool.map(fetch, repos):
                 if outcome is None:
                     continue
                 attempted += 1
                 repo, meta = outcome
+                ids = repo_to_ids.get(repo, [])
                 if not meta:
+                    with self.db:
+                        for rid in ids:
+                            self.db.execute("UPDATE resources SET enriched_at=? WHERE id=?", (stamp, rid))
                     continue
                 stars, license_name, pushed = meta
                 resolved += 1
-                ids = repo_to_ids.get(repo, [])
                 with self.db:
                     for rid in ids:
                         cursor = self.db.execute("""UPDATE resources SET github_stars=COALESCE(?, github_stars),
                             license=CASE WHEN ?!='' THEN ? ELSE license END,
-                            last_commit=CASE WHEN ?!='' THEN ? ELSE last_commit END WHERE id=?""",
-                            (stars, license_name, license_name, pushed, pushed, rid))
+                            last_commit=CASE WHEN ?!='' THEN ? ELSE last_commit END,
+                            enriched_at=? WHERE id=?""",
+                            (stars, license_name, license_name, pushed, pushed, stamp, rid))
                         updated += cursor.rowcount
         summary = {"attempted": attempted, "repos_requested": len(repos), "repos_resolved": resolved,
                    "updated": updated, "rate_limited": state["rate_limited"],
@@ -989,11 +997,13 @@ class Catalog:
             "SELECT source, updated, imported, error FROM source_runs ORDER BY source")]
         occurrences = self.db.execute("SELECT count(*) FROM occurrences").fetchone()[0]
         checked = self.db.execute("SELECT count(*) FROM resources WHERE checked_at IS NOT NULL").fetchone()[0]
+        last_checked = self.db.execute("SELECT max(checked_at) FROM resources").fetchone()[0]
         with_stars = self.db.execute("SELECT count(*) FROM resources WHERE github_stars IS NOT NULL").fetchone()[0]
         last_sync = max((r["updated"] or 0 for r in runs), default=0)
         return {"resources": self.count(), "occurrences": occurrences, "sources": len(SOURCES),
                 "categories": categories, "statuses": statuses, "checked": checked,
-                "with_stars": with_stars, "last_sync": last_sync or None, "source_runs": runs,
+                "last_checked": last_checked, "with_stars": with_stars,
+                "last_sync": last_sync or None, "source_runs": runs,
                 "notes": "Indexes are descriptive; no resource safety or copyright endorsement."}
 
     def sources_overview(self) -> list[dict]:

@@ -105,9 +105,11 @@ $env:RESOURCE_RADAR_DB = (Join-Path (Get-Location) 'data\index.sqlite3')
 
 `dist/` 已加入 `.gitignore`，不会提交进仓库；站点只展示标题、链接、摘要与出处。
 
-**GitHub Pages**：线上站点 <https://dabaoagent.github.io/AlanBP/>（仓库 `DaBaoAgent/AlanBP`）。仓库自带 `.github/workflows/pages.yml`，推送到 `main` 或手动触发后会自动跑测试 → `sync --enrich 1500` → `build-site` → 部署到 Pages（需在仓库 Settings → Pages 把 Source 设为 GitHub Actions）。工作流里没有本地数据，因此每次部署都会先跑一遍 `sync`。另一个 `.github/workflows/sync.yml` 每天定时执行 `sync --enrich 1000` 和滚动探活 `check --limit 1500`，并上传报告 artifact。
+**GitHub Pages**：线上站点 <https://dabaoagent.github.io/AlanBP/>（仓库 `DaBaoAgent/AlanBP`）。仓库自带 `.github/workflows/pages.yml`，推送到 `main` 或手动触发后会自动跑测试 → 恢复上次索引缓存 → `sync --enrich 1500` → 滚动探活 `check --limit 300` → `build-site` → 保存索引缓存 → 部署到 Pages（需在仓库 Settings → Pages 把 Source 设为 GitHub Actions）。另一个 `.github/workflows/sync.yml` 每天定时执行「恢复索引缓存 → `sync --enrich 1000` → `check --limit 1500` → 保存索引缓存」，并上传 `sync-report / check-report / status-report` artifact。
 
-列表与搜索默认对 `status=dead` 的疑似失效链接降权，并在卡片上标注「可访问 / 未检查 / 疑似失效」；详情页同时显示最近一次检查的时间与原因。
+两个工作流共用同一份 SQLite 索引缓存（`actions/cache`：key 为 `resource-radar-db-<run_id>-<run_attempt>`，`restore-keys: resource-radar-db-` 命中最近一次），因此探活结果（`status / checked_at / check_reason`）和 GitHub 元数据（`github_stars / license / last_commit`）会跨运行累积，不会在每次空库重建时丢失；缓存丢失时会在空库上重新 `sync` 自愈。当前索引约 51 MB（gzip 压缩后约 20 MB），远低于 GitHub 10 GB 缓存上限；同一 `resource-radar-db` 并发组保证两个工作流不会同时改写状态。探活按 `checked_at` 升序滚动覆盖全库（每天约 1,500–1,800 条），GitHub 元数据按 `enriched_at` 轮转，失败仓库不会一直堵在队首。手动触发一次累积：`gh workflow run "Daily resource sync" -f enrich=1000 -f check_limit=1500`。
+
+列表与搜索默认对 `status=dead` 的疑似失效链接降权，并在卡片上标注「可访问 / 未检查 / 疑似失效」；首页会显示「已探活」数量与最近探活日期，卡片与详情页同时显示最近一次检查的时间与原因。
 
 **自托管**：把 `dist/` 放到任意静态服务器（Nginx、Caddy、对象存储、内网文件服务器）即可，不需要 Python 常驻进程。
 

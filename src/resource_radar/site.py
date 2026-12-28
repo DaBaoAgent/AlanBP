@@ -269,6 +269,8 @@ def build_site(db_path=None, out_dir: str | Path = "dist") -> dict:
 
     meta = {
         "generated_at": generated_at, "resources": len(records), "occurrences": stats["occurrences"],
+        "checked": stats["checked"], "last_checked": stats["last_checked"],
+        "with_stars": stats["with_stars"],
         "shard_size": SHARD_SIZE, "shards": shard_names, "fields": FIELDS,
         "categories": category_meta, "sources": source_meta, "statuses": stats["statuses"],
     }

@@ -110,6 +110,7 @@ APP_JS = r"""
     });
   }
   function fmtNum(n) { return n == null ? '—' : Number(n).toLocaleString('zh-CN'); }
+  function fmtDate(ts) { if (!ts) return ''; try { return new Date(Number(ts) * 1000).toISOString().slice(0, 10); } catch (e) { return ''; } }
   function host(url) { try { return new URL(url).hostname.replace(/^www\./, ''); } catch (e) { return url; } }
   function catLabel(key) { var c = meta.categories.find(function (x) { return x.key === key; }); return c ? c.label : key; }
   function srcLabel(idx) { var s = meta.sources[idx]; return s ? s.label : ''; }
@@ -236,12 +237,13 @@ APP_JS = r"""
     var stars = r[7] == null ? '' : '<span class="stars">★ ' + fmtNum(r[7]) + '</span>';
     var license = r[8] ? '<span>协议 ' + esc(r[8]) + '</span>' : '';
     var free = r[10] ? '<span>' + esc(r[10]) + '</span>' : '';
+    var checked = r[12] ? '<span>检查于 ' + esc(fmtDate(r[12])) + '</span>' : '';
     return '<article class="card">' +
       '<h3><a href="r/' + id + '.html">' + esc(r[1]) + '</a>' +
       '<a class="badge" href="cat/' + cat + '.html">' + esc(catLabel(r[4])) + '</a>' +
       '<span class="badge ' + esc(status) + '">' + statusLabel + '</span></h3>' +
       (r[2] ? '<p class="desc">' + esc(r[2]) + '</p>' : '') +
-      '<div class="meta"><span>' + esc(host(r[3])) + '</span>' + stars + license + free + srcs + '</div>' +
+      '<div class="meta"><span>' + esc(host(r[3])) + '</span>' + stars + license + free + srcs + checked + '</div>' +
       '</article>';
   }
 
@@ -288,6 +290,8 @@ APP_JS = r"""
         '<span class="chip">资源 <b>' + fmtNum(meta.resources) + '</b></span>' +
         '<span class="chip">来源 <b>' + fmtNum(meta.sources.length) + '</b></span>' +
         '<span class="chip">分类 <b>' + fmtNum(meta.categories.length) + '</b></span>' +
+        '<span class="chip">已探活 <b>' + fmtNum(meta.checked || 0) + '</b>' +
+        (meta.last_checked ? ' · 最近 ' + esc(fmtDate(meta.last_checked)) : '') + '</span>' +
         '<span class="chip">数据快照 <b>' + esc(meta.generated_at) + '</b></span>';
       $('q').addEventListener('input', schedule);
       ['f-category', 'f-source', 'f-status', 'f-sort'].forEach(function (id) { $(id).addEventListener('change', run); });
