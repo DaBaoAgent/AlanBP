@@ -31,6 +31,10 @@ jobs:
           RESOURCE_RADAR_DB: ${{ runner.temp }}/resource-radar/index.sqlite3
         run: |
           python -m resource_radar.cli sync --enrich "${{ github.event.inputs.enrich || '300' }}" | tee sync-report.json
+      - name: Check link health (rolling batch)
+        env:
+          RESOURCE_RADAR_DB: ${{ runner.temp }}/resource-radar/index.sqlite3
+        run: python -m resource_radar.cli check --limit 1500 --workers 12 | tee check-report.json
       - name: Upload sync report
         if: always()
         uses: actions/upload-artifact@v4

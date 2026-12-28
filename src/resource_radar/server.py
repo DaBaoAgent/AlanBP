@@ -14,24 +14,27 @@ mcp = MCPServer("Resource Radar", instructions=(
 
 
 @mcp.tool()
-def search_resources(query: str, source: str = "", limit: int = 10) -> dict:
-    """Search the multi-source indexed catalog (APIs, MCP servers, LLM APIs, self-hosted, Chinese lists), with provenance."""
+def search_resources(query: str = "", source: str = "", limit: int = 10, category: str = "",
+                     status: str = "", sort: str = "relevance") -> dict:
+    """Search the multi-source indexed catalog (APIs, MCP servers, LLM APIs, self-hosted, userscripts, Chinese lists).
+    Filters: source, category (taxonomy), status (ok/dead/unknown). Sort: relevance (default, dead links downranked and multi-source boosted), stars, sources, recent, title."""
     catalog = Catalog()
     try:
-        return {"query": query, "results": catalog.search(query, source, limit), "total_indexed": catalog.count()}
+        return {"query": query, "results": catalog.search(query, source, limit, category=category, status=status, sort=sort),
+                "total_indexed": catalog.count()}
     finally:
         catalog.close()
 
 
 @mcp.tool()
 def search_userscripts(query: str, limit: int = 10) -> dict:
-    """Query Greasy Fork live, with local Awesome Userscripts fallback if blocked."""
+    """Query Greasy Fork live (cached when blocked), with local userscript-index fallback (ScriptCat, OpenUserJS, GitHub repos)."""
     live = _script_search(query, limit)
     if not live.get("results"):
         catalog = Catalog()
         try:
-            live["local_fallback"] = catalog.search(query, source="awesome_userscripts", limit=limit)
-            live["fallback_source"] = "awesome_userscripts"
+            live["local_fallback"] = catalog.search(query, category="userscript", limit=limit)
+            live["fallback_source"] = "local_userscript_index"
         finally:
             catalog.close()
     return live
@@ -51,6 +54,16 @@ def inspect_resource(url: str) -> dict:
 def inspect_script(script_id: int) -> dict:
     """Inspect one Greasy Fork script's metadata and bounded static indicators; no execution."""
     return _inspect_script(script_id)
+
+
+@mcp.tool()
+def check_resources(limit: int = 200, workers: int = 8, source: str = "") -> dict:
+    """Probe indexed URLs (HEAD then GET, per-host throttled) and record status ok/dead/unknown + checked_at."""
+    catalog = Catalog()
+    try:
+        return catalog.check(limit=min(max(1, int(limit)), 1000), workers=workers, source=source)
+    finally:
+        catalog.close()
 
 
 @mcp.tool()

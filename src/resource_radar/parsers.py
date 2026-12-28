@@ -38,6 +38,16 @@ SOURCE_CATEGORY = {
     "carrot": "ai-models",
     "student_resources": "student",
     "hellogithub": "software",
+    "scriptcat": "userscript",
+    "openuserjs": "userscript",
+    "userscripts_xiu2": "userscript",
+    "userscripts_hoothin": "userscript",
+    "userscripts_ipcjs": "userscript",
+    "userscripts_chinagodman": "userscript",
+    "awesome_privacy": "security",
+    "student_dev_discounts": "student",
+    "free_domains": "domain",
+    "free_programming_books": "learning",
 }
 
 CATEGORY_RULES = [
@@ -47,14 +57,14 @@ CATEGORY_RULES = [
     (re.compile(r"\bcloud\b|云服务|云平台|云服务器|\baws\b|\bazure\b|gcp", re.I), "cloud"),
     (re.compile(r"\bapi\b|\bapis\b|接口", re.I), "api"),
     (re.compile(r"userscript|油猴|脚本|tampermonkey|greasy|script", re.I), "userscript"),
-    (re.compile(r"\bai\b|\bllm\b|models?|gpt|chatbot|machine learning|人工智能|大模型", re.I), "ai-models"),
+    (re.compile(r"\bai\b|\bllm\b|models?|gpt|chatbot|machine learning|artificial intelligence|人工智能|大模型", re.I), "ai-models"),
     (re.compile(r"self[- ]?host|自托管|自建", re.I), "selfhosted"),
     (re.compile(r"\blearn|learning|course|book|books|tutorial|education|study|教程|学习|书籍|资料|教育", re.I), "learning"),
     (re.compile(r"finance|money|bank|stock|invest|payment|crypto|currency|金融|理财|货币", re.I), "finance"),
     (re.compile(r"security|privacy|\bvpn\b|password|安全|隐私", re.I), "security"),
     (re.compile(r"design|graphic|photo|image|icon|font|\bart\b|设计|图片|图像", re.I), "design"),
     (re.compile(r"media|video|audio|music|movie|stream|podcast|影视|音乐|视频|音频|影视", re.I), "media"),
-    (re.compile(r"productivity|office|note|task|calendar|效率|办公|笔记", re.I), "productivity"),
+    (re.compile(r"productivity|office|note|task|calendar|效率|办公|笔记|crm|erp|sales|marketing|human resources|customer|e-?commerce|project management|collaboration|communication|scheduling|booking|newsletter|email|analytics", re.I), "productivity"),
     (re.compile(r"\bdev\b|developer|programming|\bcode\b|\bgit\b|framework|library|tool|tools|editor|\bide\b|开发|编程|工具", re.I), "dev-tools"),
     (re.compile(r"software|\bapp\b|\bapps\b|windows|android|\bios\b|linux|\bmac\b|软件|应用", re.I), "software"),
 ]
@@ -482,3 +492,321 @@ def parse_hellogithub_tar(data: bytes, source: str = "hellogithub"):
             for record in parse_hellogithub(text, issue, source):
                 record["origin"] = origin
                 yield record
+
+
+def _pipe_cells(line: str) -> list[str]:
+    return [c.strip() for c in line.strip().strip("|").split("|")]
+
+
+def parse_free_for_life(text: str, source: str = "free_for_life"):
+    section = "General"
+    for raw in text.splitlines():
+        line = raw.strip()
+        if line.startswith("# ") and not line.startswith("##"):
+            section = clean_section(line.lstrip("# ")) or section
+            continue
+        if line.startswith("## "):
+            section = clean_section(line.lstrip("# ")) or section
+            continue
+        if not line.startswith("|") or "[[" in line:
+            continue
+        cells = _pipe_cells(line)
+        if len(cells) < 2:
+            continue
+        m = LINK.search(cells[0])
+        if not m:
+            continue
+        url = canonicalize(m.group(2))
+        title = clean_text(m.group(1), 160)
+        if not url or not title:
+            continue
+        desc = clean_text(" ".join(cells[1:]), 240)
+        yield {"title": title, "url": url, "description": desc, "section": section,
+               "category": classify(section, source), "source": source}
+
+
+def parse_stack_on_a_budget_tar(data: bytes, source: str = "stack_on_a_budget"):
+    with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as archive:
+        for member in archive.getmembers():
+            if not member.isfile() or "/pages/" not in member.name or not member.name.endswith(".md"):
+                continue
+            handle = archive.extractfile(member)
+            if handle is None:
+                continue
+            text = handle.read().decode("utf-8", errors="replace")
+            page = ""
+            current = None
+            for raw in text.splitlines():
+                line = raw.strip()
+                if line.startswith("# ") and not line.startswith("##"):
+                    page = clean_section(line.lstrip("# "))
+                    continue
+                if line.startswith("## "):
+                    if current:
+                        record = _stack_record(current, page, source)
+                        if record:
+                            yield record
+                    current = {"name": clean_section(line.lstrip("# ")), "url": "", "free": "", "card": "", "desc": ""}
+                    continue
+                if current is None:
+                    continue
+                if not current["url"]:
+                    link = LINK.search(line)
+                    if link and canonicalize(link.group(2)):
+                        current["url"] = canonicalize(link.group(2))
+                        continue
+                lower = line.lower()
+                if "free tier" in lower or "免费" in line:
+                    current["free"] = clean_text(line.lstrip("*- "), 200)
+                elif "credit card required" in lower:
+                    current["card"] = line.lstrip("*- ")
+                elif current["free"] and not current["desc"] and line.startswith("*"):
+                    current["desc"] = clean_text(line.lstrip("*- "), 120)
+            if current:
+                record = _stack_record(current, page, source)
+                if record:
+                    yield record
+
+
+def _stack_record(section: dict, page: str, source: str):
+    url = canonicalize(section.get("url") or "")
+    title = section.get("name") or ""
+    if not url or not title:
+        return None
+    desc = "; ".join(x for x in (section.get("free", ""), section.get("desc", "")) if x)
+    card = (section.get("card") or "").split(":", 1)[-1].strip().lower()
+    if re.search(r"\b(yes|required|true)\b", card):
+        requires_card = 1
+    elif re.search(r"\bno\b", card):
+        requires_card = 0
+    else:
+        requires_card = infer_requires_card(card)
+    return {"title": title[:160], "url": url, "description": desc[:240],
+            "section": clean_text(page or "Free tier", 160), "source": source,
+            "free_tier": desc[:240], "requires_card": requires_card}
+
+
+def parse_awesome_privacy_yaml(text: str, source: str = "awesome_privacy"):
+    payload = yaml.safe_load(text) or {}
+    for category in payload.get("categories") or []:
+        if not isinstance(category, dict):
+            continue
+        cat_name = clean_text(str(category.get("name") or ""), 80)
+        for section in category.get("sections") or []:
+            if not isinstance(section, dict):
+                continue
+            sec_name = clean_text(str(section.get("name") or ""), 80)
+            for service in section.get("services") or []:
+                if not isinstance(service, dict):
+                    continue
+                url = canonicalize(str(service.get("url") or ""))
+                name = clean_text(str(service.get("name") or ""), 160)
+                if not url or not name:
+                    continue
+                desc = clean_text(str(service.get("description") or ""), 240)
+                if service.get("openSource"):
+                    desc = (desc + " [开源]")[:240]
+                yield {"title": name, "url": url, "description": desc,
+                       "section": clean_text(" / ".join(x for x in (cat_name, sec_name) if x), 160),
+                       "category": "security", "source": source}
+
+
+_STARS_RE = re.compile(r"⭐\s*([\d.]+)\s*([KkMm]?)")
+_LICENSE_TICK = re.compile(r"`([^`]{1,30})`")
+
+
+def parse_open_source_alternatives(text: str, source: str = "open_source_alternatives"):
+    section = "General"
+    skip_sections = {"sponsors", "contents", "contributing", "footnotes"}
+    for raw in text.splitlines():
+        line = raw.strip()
+        if line.startswith("#"):
+            heading = clean_section(line.lstrip("# "))
+            if heading:
+                section = heading
+            continue
+        if section.lower() in skip_sections or not line.startswith(("- ", "* ")):
+            continue
+        m = LINK.search(line)
+        if not m or m.start() > 4:
+            continue
+        url = canonicalize(m.group(2))
+        title = clean_text(m.group(1), 160)
+        if not url or not title:
+            continue
+        rest = line[m.end():]
+        stars = None
+        star = _STARS_RE.search(rest)
+        if star:
+            value = float(star.group(1))
+            unit = star.group(2).lower()
+            stars = int(value * (1_000_000 if unit == "m" else 1_000 if unit == "k" else 1))
+            rest = rest.replace(star.group(0), " ")
+        license_name = ""
+        ticks = [x.strip() for x in _LICENSE_TICK.findall(rest) if re.match(r"[A-Za-z0-9]", x.strip())]
+        if ticks:
+            license_name = ticks[-1][:80]
+            rest = _LICENSE_TICK.sub(" ", rest)
+        desc = clean_text(rest.lstrip(" -:："), 240)
+        yield {"title": title, "url": url, "description": desc, "section": section,
+               "category": classify(section, source), "source": source,
+               "github_stars": stars, "license": license_name}
+
+
+def parse_cloudflare_selfhosted(text: str, source: str = "cloudflare_selfhosted"):
+    section = "General"
+    for raw in text.splitlines():
+        line = raw.strip()
+        if line.startswith("## "):
+            section = clean_section(line.lstrip("# ")) or section
+            continue
+        if not line.startswith("|") or "http" not in line:
+            continue
+        cells = [c.strip() for c in line.strip("|").split("|")]
+        if len(cells) < 2:
+            continue
+        m = re.search(r"\[([^\]]+)\]\((https?://[^)\s]+)\)", cells[0])
+        if not m:
+            continue
+        url = canonicalize(html.unescape(m.group(2)))
+        title = clean_text(m.group(1), 160)
+        if not url or not title:
+            continue
+        license_name = ""
+        lic = re.search(r'alt="([A-Za-z0-9.+-]{1,30})"\s+src="https://img\.shields\.io/badge/', cells[0])
+        if lic:
+            license_name = lic.group(1)
+        if not license_name:
+            lic2 = re.search(r"img\.shields\.io/badge/([A-Za-z0-9.+-]{1,30})-", cells[0])
+            if lic2:
+                license_name = lic2.group(1)
+        desc = clean_text(cells[1].replace("<br>", " ").replace("<br/>", " "), 240)
+        yield {"title": title, "url": url, "description": desc, "section": section,
+               "category": "selfhosted", "source": source, "license": license_name}
+
+
+def parse_student_dev_discounts(text: str, source: str = "student_dev_discounts"):
+    section = "General"
+    for raw in text.splitlines():
+        line = raw.strip()
+        if line.startswith("## "):
+            section = clean_section(line.lstrip("# ")) or section
+            continue
+        if not line.startswith(("* [", "- [")):
+            continue
+        m = LINK.search(line)
+        if not m:
+            continue
+        url = canonicalize(m.group(2))
+        title = clean_text(m.group(1), 160)
+        if not url or not title:
+            continue
+        desc = clean_text(line[m.end():], 240).lstrip("-:： ")
+        desc = re.sub(r"^(?:\[FREE\]|FREE)[\s\-–:：]*", "", desc).strip()
+        yield {"title": title, "url": url, "description": desc, "section": section,
+               "category": "student", "source": source}
+
+
+def parse_free_domains(text: str, source: str = "free_domains"):
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line.startswith("|") or "http" not in line or "✅" not in line:
+            continue
+        cells = _pipe_cells(line)
+        if len(cells) < 3:
+            continue
+        m = LINK.search(cells[0])
+        if not m:
+            continue
+        url = canonicalize(m.group(2))
+        title = clean_text(m.group(1), 160)
+        if not url or not title:
+            continue
+        desc = clean_text(cells[1], 200)
+        repo = ""
+        repo_m = LINK.search(cells[2])
+        if repo_m:
+            repo = canonicalize(repo_m.group(2))
+        record = {"title": title, "url": url, "description": desc, "section": "Free domains",
+                  "category": "domain", "source": source}
+        if repo and repo != url:
+            record["repo_url"] = repo
+        yield record
+
+
+def _book_language(filename: str) -> str:
+    match = re.search(r"-([a-z]{2}(?:-[a-z]{2})?)\.md$", filename)
+    return match.group(1) if match else "en"
+
+
+def parse_free_programming_books_tar(data: bytes, source: str = "free_programming_books"):
+    seen = set()
+    with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as archive:
+        for member in archive.getmembers():
+            parts = member.name.split("/")
+            if not member.isfile() or len(parts) < 3 or parts[1] not in {"books", "courses"}:
+                continue
+            if not member.name.endswith(".md"):
+                continue
+            handle = archive.extractfile(member)
+            if handle is None:
+                continue
+            text = handle.read().decode("utf-8-sig", errors="replace")
+            lang = _book_language(parts[-1])
+            kind = "课程" if parts[1] == "courses" else "书籍"
+            section = f"{kind} · {lang}"
+            for raw_line in text.splitlines():
+                line = raw_line.strip()
+                if line.startswith("#") and not line.startswith("##"):
+                    section = f"{clean_section(line.lstrip('# '))} · {lang}"
+                    continue
+                if line.startswith("### "):
+                    section = f"{clean_section(line.lstrip('# '))} · {lang}"
+                    continue
+                if not line.startswith(("- ", "* ")):
+                    continue
+                m = LINK.search(line)
+                if not m:
+                    continue
+                url = canonicalize(m.group(2))
+                title = clean_text(m.group(1), 160)
+                if not url or not title or url in seen:
+                    continue
+                seen.add(url)
+                rest = clean_text(line[m.end():], 200).lstrip("-–·, ")
+                yield {"title": title, "url": url, "description": rest[:240], "section": section[:160],
+                       "category": "learning", "source": source}
+
+
+def parse_scriptcat_item(item: dict, source: str = "scriptcat"):
+    if not isinstance(item, dict):
+        return None
+    script_id = item.get("id")
+    name = clean_text(str(item.get("name") or ""), 160)
+    if not script_id or not name:
+        return None
+    desc = clean_text(str(item.get("description") or ""), 240)
+    url = f"https://scriptcat.org/zh-CN/script-show-page/{script_id}"
+    updated = item.get("updatetime")
+    return {"title": name, "url": url, "description": desc, "section": "ScriptCat",
+            "category": "userscript", "source": source, "raw_title": f"{name} · @{item.get('username') or ''}",
+            "last_commit": datetime.fromtimestamp(updated, tz=timezone.utc).strftime("%Y-%m-%d") if isinstance(updated, (int, float)) and updated > 0 else ""}
+
+
+_OPENUSERJS_ROW = re.compile(r'<tr class="tr-link">(.*?)</tr>', re.S)
+
+
+def parse_openuserjs_html(text: str, source: str = "openuserjs"):
+    for row in _OPENUSERJS_ROW.finditer(text):
+        body = row.group(1)
+        link = re.search(r'href="(/scripts/[^"]+)"[^>]*class="tr-link-a"[^>]*>\s*(?:<b>)?(.*?)(?:</b>)?\s*</a>', body, re.S)
+        if not link:
+            continue
+        url = canonicalize("https://openuserjs.org" + html.unescape(link.group(1)))
+        title = clean_text(link.group(2), 160)
+        if not url or not title:
+            continue
+        desc_m = re.search(r"<p>(.*?)</p>", body, re.S)
+        desc = clean_text(desc_m.group(1), 240) if desc_m else ""
+        yield {"title": title, "url": url, "description": desc, "section": "OpenUserJS",
+               "category": "userscript", "source": source}

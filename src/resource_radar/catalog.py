@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import re
 import sqlite3
+import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -17,17 +20,27 @@ from .parsers import (
     canonicalize,
     classify,
     clean_section,
+    parse_awesome_privacy_yaml,
     parse_carrot,
     parse_chinese_indie_dev,
+    parse_cloudflare_selfhosted,
     parse_free_api_cn,
+    parse_free_domains,
+    parse_free_for_life,
     parse_free_llm_apis,
+    parse_free_programming_books_tar,
     parse_freellm_apis,
     parse_hellogithub,
     parse_hellogithub_tar,
     parse_markdown,
     parse_mcp_servers,
+    parse_open_source_alternatives,
+    parse_openuserjs_html,
     parse_public_apis,
+    parse_scriptcat_item,
     parse_selfhosted_tar,
+    parse_stack_on_a_budget_tar,
+    parse_student_dev_discounts,
     parse_student_resources,
 )
 
@@ -48,6 +61,20 @@ SOURCES = {
     "carrot": "https://raw.githubusercontent.com/xx025/carrot/main/README.md",
     "student_resources": "https://raw.githubusercontent.com/ivmm/Student-resources/master/README.md",
     "hellogithub": "https://codeload.github.com/521xueweihan/HelloGitHub/tar.gz/refs/heads/master",
+    "free_for_life": "https://raw.githubusercontent.com/wdhdev/free-for-life/main/README.md",
+    "stack_on_a_budget": "https://codeload.github.com/255kb/stack-on-a-budget/tar.gz/refs/heads/master",
+    "awesome_privacy": "https://raw.githubusercontent.com/lissy93/awesome-privacy/main/awesome-privacy.yml",
+    "open_source_alternatives": "https://raw.githubusercontent.com/piotrkulpinski/open-source-alternatives/main/README.md",
+    "cloudflare_selfhosted": "https://raw.githubusercontent.com/theoephraim/awesome-cloudflare-selfhosted/main/README.md",
+    "student_dev_discounts": "https://raw.githubusercontent.com/AchoArnold/discount-for-student-dev/master/README.md",
+    "free_domains": "https://raw.githubusercontent.com/harys722/free-domains/main/README.md",
+    "free_programming_books": "https://codeload.github.com/EbookFoundation/free-programming-books/tar.gz/refs/heads/main",
+    "scriptcat": "https://scriptcat.org/api/v2/scripts?page=1&size=100",
+    "openuserjs": "https://openuserjs.org/?p=1",
+    "userscripts_xiu2": "https://github.com/XIU2/UserScript",
+    "userscripts_hoothin": "https://github.com/hoothin/UserScripts",
+    "userscripts_ipcjs": "https://github.com/ipcjs/oh-my-userscripts",
+    "userscripts_chinagodman": "https://github.com/ChinaGodMan/UserScripts",
 }
 SOURCE_KINDS = {
     "fmhy": "markdown",
@@ -64,7 +91,29 @@ SOURCE_KINDS = {
     "carrot": "carrot",
     "student_resources": "student_resources",
     "hellogithub": "hellogithub_tar",
+    "free_for_life": "free_for_life",
+    "stack_on_a_budget": "stack_on_a_budget_tar",
+    "awesome_privacy": "awesome_privacy_yaml",
+    "open_source_alternatives": "open_source_alternatives",
+    "cloudflare_selfhosted": "cloudflare_selfhosted",
+    "student_dev_discounts": "student_dev_discounts",
+    "free_domains": "free_domains",
+    "free_programming_books": "free_programming_books_tar",
+    "scriptcat": "scriptcat",
+    "openuserjs": "openuserjs",
+    "userscripts_xiu2": "github_tree",
+    "userscripts_hoothin": "github_tree",
+    "userscripts_ipcjs": "github_tree",
+    "userscripts_chinagodman": "github_tree",
 }
+USERSCRIPT_REPOS = {
+    "userscripts_xiu2": ("XIU2/UserScript", "master"),
+    "userscripts_hoothin": ("hoothin/UserScripts", "master"),
+    "userscripts_ipcjs": ("ipcjs/oh-my-userscripts", "user.js"),
+    "userscripts_chinagodman": ("ChinaGodMan/UserScripts", "main"),
+}
+SCRIPT_PAGES = 10
+OPENUSERJS_PAGES = 5
 PARSERS = {
     "public_apis": parse_public_apis,
     "mcp_servers": parse_mcp_servers,
@@ -74,9 +123,19 @@ PARSERS = {
     "free_api_cn": parse_free_api_cn,
     "carrot": parse_carrot,
     "student_resources": parse_student_resources,
+    "free_for_life": parse_free_for_life,
+    "awesome_privacy_yaml": parse_awesome_privacy_yaml,
+    "open_source_alternatives": parse_open_source_alternatives,
+    "cloudflare_selfhosted": parse_cloudflare_selfhosted,
+    "student_dev_discounts": parse_student_dev_discounts,
+    "free_domains": parse_free_domains,
 }
 CHINESE_INDIE_PAGES_PREFIX = "https://raw.githubusercontent.com/1c7/chinese-independent-developer/master/.github/pages/"
-ALLOWED_PREFIXES = (CHINESE_INDIE_PAGES_PREFIX,)
+ALLOWED_PREFIXES = (
+    "https://scriptcat.org/api/v2/scripts?",
+    "https://openuserjs.org/?p=",
+    "https://api.github.com/repos/",
+)
 MAX_DOWNLOAD = 40_000_000
 
 RESOURCE_COLUMNS = {
@@ -98,7 +157,9 @@ OCCURRENCE_COLUMNS = {
 def _allowed(url: str) -> bool:
     if url in SOURCES.values():
         return True
-    return url.startswith(ALLOWED_PREFIXES) and url.endswith(".md")
+    if url.startswith(CHINESE_INDIE_PAGES_PREFIX):
+        return url.endswith(".md")
+    return url.startswith(ALLOWED_PREFIXES)
 
 
 def fetch_bytes(url: str, max_bytes: int = MAX_DOWNLOAD, timeout: int = 40, attempts: int = 3) -> bytes:
@@ -127,6 +188,83 @@ def fetch_bytes(url: str, max_bytes: int = MAX_DOWNLOAD, timeout: int = 40, atte
 
 def fetch_text(url: str, max_bytes: int = MAX_DOWNLOAD, timeout: int = 40) -> str:
     return fetch_bytes(url, max_bytes=max_bytes, timeout=timeout).decode("utf-8-sig", errors="replace")
+
+
+CHECK_UA = "Mozilla/5.0 (compatible; ResourceRadarBot/0.1; +https://github.com/lite-milkfrog/resource-radar; link health check)"
+SYNONYMS = {
+    "ollama": ("本地大模型", "local llm"),
+    "本地大模型": ("ollama", "llm"),
+    "大模型": ("llm", "gpt"),
+    "llm": ("大模型",),
+    "api": ("接口",),
+    "接口": ("api",),
+    "free": ("免费", "白嫖"),
+    "免费": ("free", "白嫖"),
+    "白嫖": ("free", "免费"),
+    "vpn": ("代理", "proxy"),
+    "代理": ("vpn", "proxy"),
+    "proxy": ("vpn", "代理"),
+    "domain": ("域名",),
+    "域名": ("domain",),
+    "userscript": ("油猴", "脚本"),
+    "油猴": ("userscript",),
+    "脚本": ("userscript",),
+}
+
+
+def classify_http_status(code) -> str:
+    if code is None:
+        return "unknown"
+    if 200 <= code < 400:
+        return "ok"
+    if code in (404, 410, 451):
+        return "dead"
+    return "unknown"
+
+
+def probe_url(url: str, timeout: float = 8.0, session: requests.Session | None = None):
+    """HEAD then GET probe. Returns (status, http_code). Never raises."""
+    sess = session or requests.Session()
+    headers = {"User-Agent": CHECK_UA, "Accept": "*/*"}
+    code = None
+    try:
+        response = sess.request("HEAD", url, timeout=timeout, headers=headers, allow_redirects=True)
+        code = response.status_code
+        response.close()
+        if 200 <= code < 400:
+            return "ok", code
+    except requests.RequestException:
+        pass
+    try:
+        response = sess.request("GET", url, timeout=timeout, headers=headers, allow_redirects=True, stream=True)
+        code = response.status_code
+        response.close()
+    except requests.RequestException:
+        return "unknown", code
+    return classify_http_status(code), code
+
+
+def _query_terms(query: str) -> list[str]:
+    """ASCII words plus Chinese bigrams for substring recall, with light synonym expansion."""
+    terms: list[str] = []
+
+    def add(term: str):
+        if term and term not in terms:
+            terms.append(term)
+
+    for match in re.finditer(r"[a-z0-9][a-z0-9+#.\-]*|[\u4e00-\u9fff]+", query.lower()):
+        part = match.group(0)
+        if re.match(r"[\u4e00-\u9fff]", part):
+            add(part)
+            if len(part) >= 2:
+                for i in range(len(part) - 1):
+                    add(part[i:i + 2])
+        else:
+            add(part)
+    for term in list(terms):
+        for synonym in SYNONYMS.get(term, ()):
+            add(synonym)
+    return terms[:16]
 
 
 class Catalog:
@@ -158,6 +296,9 @@ class Catalog:
             CREATE TABLE IF NOT EXISTS source_runs (
                 source TEXT PRIMARY KEY, updated INTEGER, imported INTEGER DEFAULT 0,
                 error TEXT NOT NULL DEFAULT ''
+            );
+            CREATE TABLE IF NOT EXISTS cache_entries (
+                key TEXT PRIMARY KEY, payload TEXT NOT NULL, cached_at INTEGER NOT NULL
             );
             CREATE INDEX IF NOT EXISTS resources_url_idx ON resources(url);
             CREATE INDEX IF NOT EXISTS occurrences_source_idx ON occurrences(source);
@@ -310,12 +451,109 @@ class Catalog:
             return list(parse_selfhosted_tar(fetch_bytes(SOURCES[name]), name))
         if kind == "hellogithub_tar":
             return list(parse_hellogithub_tar(fetch_bytes(SOURCES[name]), name))
+        if kind == "stack_on_a_budget_tar":
+            return list(parse_stack_on_a_budget_tar(fetch_bytes(SOURCES[name]), name))
+        if kind == "free_programming_books_tar":
+            return list(parse_free_programming_books_tar(fetch_bytes(SOURCES[name]), name))
         if kind == "chinese_indie_dev_pages":
             return self._fetch_chinese_indie_dev()
+        if kind == "scriptcat":
+            return self._fetch_scriptcat(name)
+        if kind == "openuserjs":
+            return self._fetch_openuserjs(name)
+        if kind == "github_tree":
+            return self._fetch_userscript_repo(name)
         text = fetch_text(SOURCES[name])
         if kind == "markdown":
             return list(parse_markdown(text, name))
         return list(PARSERS[kind](text, name))
+
+    def _fetch_scriptcat(self, name: str):
+        records = []
+        for page in range(1, SCRIPT_PAGES + 1):
+            url = f"https://scriptcat.org/api/v2/scripts?page={page}&size=100"
+            try:
+                payload = json.loads(fetch_text(url, timeout=25))
+            except (requests.RequestException, ValueError, OSError):
+                if records:
+                    break
+                raise
+            data = payload.get("data") or {}
+            items = data.get("list") or []
+            if not items:
+                break
+            for item in items:
+                record = parse_scriptcat_item(item, name)
+                if record:
+                    record["origin"] = url
+                    records.append(record)
+            total = data.get("total") or 0
+            if total and page * 100 >= total:
+                break
+        if not records:
+            raise ValueError("No scripts parsed from scriptcat; preserving existing data")
+        return records
+
+    def _fetch_openuserjs(self, name: str):
+        records = []
+        for page in range(1, OPENUSERJS_PAGES + 1):
+            url = f"https://openuserjs.org/?p={page}"
+            try:
+                text = fetch_text(url, timeout=25)
+            except (requests.RequestException, ValueError, OSError):
+                if records:
+                    break
+                raise
+            batch = list(parse_openuserjs_html(text, name))
+            for record in batch:
+                record["origin"] = url
+            if not batch:
+                break
+            records.extend(batch)
+        if not records:
+            raise ValueError("No scripts parsed from openuserjs; preserving existing data")
+        return records
+
+    def _fetch_userscript_repo(self, name: str):
+        repo, branch = USERSCRIPT_REPOS[name]
+        url = f"https://api.github.com/repos/{repo}/git/trees/{branch}?recursive=1"
+        headers = {"User-Agent": USER_AGENT, "Accept": "application/vnd.github+json"}
+        token = os.environ.get("GITHUB_TOKEN", "")
+        if token:
+            headers["Authorization"] = f"Bearer {token}"
+        last_error = None
+        for attempt in range(3):
+            try:
+                response = requests.get(url, timeout=30, headers=headers)
+                response.raise_for_status()
+                payload = response.json()
+                break
+            except (requests.RequestException, ValueError) as exc:
+                last_error = exc
+                time.sleep(1.5 * (attempt + 1))
+        else:
+            raise last_error
+        records = []
+        for entry in payload.get("tree") or []:
+            path = entry.get("path") or ""
+            if entry.get("type") != "blob" or not path.endswith(".user.js"):
+                continue
+            parts = path.split("/")
+            stem = parts[-1][:-len(".user.js")].replace("_", " ").replace("-", " ").strip()
+            if stem.lower() in {"", "main", "index", "user", "script"} and len(parts) > 1:
+                stem = parts[-2]
+            title = (stem or parts[-1])[:160]
+            record = {
+                "title": title,
+                "url": f"https://github.com/{repo}/blob/{branch}/{path}",
+                "description": "", "section": "Userscripts",
+                "category": "userscript", "source": name,
+                "origin": SOURCES[name],
+            }
+            records.append(record)
+        if not records:
+            raise ValueError(f"No user scripts found in {repo}; preserving existing data")
+        return records
 
     def _fetch_chinese_indie_dev(self):
         readme = fetch_text(SOURCES["chinese_indie_dev"])
@@ -407,60 +645,167 @@ class Catalog:
     def count(self) -> int:
         return self.db.execute("SELECT count(*) FROM resources").fetchone()[0]
 
-    def search(self, query: str, source: str = "", limit: int = 10) -> list[dict]:
-        query = query.strip()[:140]
-        if not query:
+    def check(self, limit: int = 200, workers: int = 8, timeout: float = 8.0,
+              delay: float = 0.5, source: str = "") -> dict:
+        """Probe resource URLs (HEAD then GET) and record status/checked_at."""
+        limit = max(1, min(int(limit), 20000))
+        workers = max(1, min(int(workers), 32))
+        if source:
+            rows = self.db.execute(
+                "SELECT r.id, r.url FROM resources r WHERE r.id IN "
+                "(SELECT resource_id FROM occurrences WHERE source=?) "
+                "ORDER BY COALESCE(r.checked_at, 0) ASC, r.source_count DESC LIMIT ?",
+                (source, limit)).fetchall()
+        else:
+            rows = self.db.execute(
+                "SELECT id, url FROM resources ORDER BY COALESCE(checked_at, 0) ASC, source_count DESC LIMIT ?",
+                (limit,)).fetchall()
+        if not rows:
+            return {"checked": 0, "ok": 0, "dead": 0, "unknown": 0, "elapsed_seconds": 0}
+        lock = threading.Lock()
+        next_slot: dict[str, float] = {}
+
+        def worker(row):
+            host = (urlsplit(row["url"]).hostname or "").lower()
+            while True:
+                with lock:
+                    now = time.monotonic()
+                    wait = next_slot.get(host, 0.0) - now
+                    if wait <= 0:
+                        next_slot[host] = now + delay
+                        break
+                time.sleep(min(wait, 0.25))
+            status, code = probe_url(row["url"], timeout=timeout)
+            return row["id"], status, code
+
+        started = time.time()
+        results = []
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            for result in pool.map(worker, rows):
+                results.append(result)
+        stamp = int(time.time())
+        counts = {"ok": 0, "dead": 0, "unknown": 0}
+        with self.db:
+            for rid, status, code in results:
+                counts[status] = counts.get(status, 0) + 1
+                self.db.execute("UPDATE resources SET status=?, checked_at=? WHERE id=?", (status, stamp, rid))
+        return {"checked": len(results), "ok": counts["ok"], "dead": counts["dead"],
+                "unknown": counts["unknown"], "elapsed_seconds": round(time.time() - started, 1),
+                "workers": workers, "timeout": timeout, "delay": delay}
+
+    def cache_get(self, key: str):
+        try:
+            row = self.db.execute("SELECT payload, cached_at FROM cache_entries WHERE key=?", (key,)).fetchone()
+        except sqlite3.OperationalError:
+            return None
+        if not row:
+            return None
+        try:
+            return {"payload": json.loads(row["payload"]), "cached_at": row["cached_at"]}
+        except ValueError:
+            return None
+
+    def cache_put(self, key: str, payload) -> None:
+        with self.db:
+            self.db.execute(
+                "INSERT INTO cache_entries(key, payload, cached_at) VALUES(?,?,?) "
+                "ON CONFLICT(key) DO UPDATE SET payload=excluded.payload, cached_at=excluded.cached_at",
+                (key, json.dumps(payload, ensure_ascii=False), int(time.time())))
+
+    def search(self, query: str = "", source: str = "", limit: int = 10,
+               category: str = "", status: str = "", sort: str = "relevance") -> list[dict]:
+        query = (query or "").strip()[:140]
+        category = (category or "").strip()
+        status = (status or "").strip()
+        sort = (sort or "relevance").strip().lower()
+        if not query and not (category or status or source):
             return []
         limit = min(max(1, int(limit)), 30)
-        # FTS tokenization is poor for multi-character Chinese substring queries;
-        # LIKE fallback is intentionally always included and de-duplicates URLs.
+        terms = _query_terms(query) if query else []
         fts_ids = []
-        if self.fts:
-            tokens = re.findall(r"[^\W_]+", query, flags=re.UNICODE)[:8]
+        if self.fts and query:
+            tokens = [t for t in terms if not re.search(r"[\u4e00-\u9fff]", t)][:8]
             if tokens:
                 expr = " OR ".join('"' + t.replace('"', '') + '"' for t in tokens)
                 try:
                     fts_ids = [r[0] for r in self.db.execute(
-                        "SELECT resources.id FROM resources_fts JOIN resources ON resources.rowid=resources_fts.rowid WHERE resources_fts MATCH ? LIMIT 120", (expr,))]
+                        "SELECT resources.id FROM resources_fts JOIN resources ON resources.rowid=resources_fts.rowid WHERE resources_fts MATCH ? LIMIT 200", (expr,))]
                 except sqlite3.OperationalError:
                     fts_ids = []
-        where = "%" + query.replace("%", "\\%").replace("_", "\\_") + "%"
-        # Never interpolate SQL query content, only place-holders.
-        sql = ("SELECT r.*, GROUP_CONCAT(o.source) AS sources "
-               "FROM resources AS r JOIN occurrences AS o ON o.resource_id=r.id "
-               "WHERE r.title LIKE ? OR r.description LIKE ? OR r.category LIKE ? "
-               "GROUP BY r.id LIMIT 2000")
-        rows = self.db.execute(sql, (where, where, where)).fetchall()
-        ids = {r['id'] for r in rows}
+        rows = []
+        if terms:
+            conds = []
+            params = []
+            for term in terms:
+                like = "%" + term.replace("%", "\\%").replace("_", "\\_") + "%"
+                conds.append("(r.title LIKE ? ESCAPE '\\' OR r.description LIKE ? ESCAPE '\\' OR r.category LIKE ? ESCAPE '\\')")
+                params.extend([like, like, like])
+            sql = ("SELECT r.*, GROUP_CONCAT(o.source) AS sources "
+                   "FROM resources AS r JOIN occurrences AS o ON o.resource_id=r.id "
+                   "WHERE (" + " OR ".join(conds) + ") GROUP BY r.id LIMIT 3000")
+            rows = self.db.execute(sql, params).fetchall()
+        else:
+            rows = self.db.execute(
+                "SELECT r.*, GROUP_CONCAT(o.source) AS sources "
+                "FROM resources AS r JOIN occurrences AS o ON o.resource_id=r.id GROUP BY r.id LIMIT 3000").fetchall()
+        ids = {r["id"] for r in rows}
         if fts_ids:
             for step in range(0, len(fts_ids), 90):
                 sub = fts_ids[step:step + 90]
-                q = ','.join('?' * len(sub))
-                more = self.db.execute(f"SELECT r.*, GROUP_CONCAT(o.source) sources FROM resources r JOIN occurrences o ON o.resource_id=r.id WHERE r.id IN ({q}) GROUP BY r.id", sub).fetchall()
+                q = ",".join("?" * len(sub))
+                more = self.db.execute(
+                    f"SELECT r.*, GROUP_CONCAT(o.source) sources FROM resources r "
+                    f"JOIN occurrences o ON o.resource_id=r.id WHERE r.id IN ({q}) GROUP BY r.id", sub).fetchall()
                 for r in more:
-                    if r['id'] not in ids:
+                    if r["id"] not in ids:
                         rows.append(r)
-                        ids.add(r['id'])
-        words = [w.lower() for w in re.findall(r"[^\W_]+", query)][:8]
+                        ids.add(r["id"])
+        lower_query = query.lower()
         found = []
-        fields = ('title', 'url', 'description', 'category', 'status', 'github_stars', 'license',
-                  'last_commit', 'free_tier', 'requires_card', 'source_count', 'last_seen')
+        fields = ("title", "url", "description", "category", "status", "checked_at", "github_stars",
+                  "license", "last_commit", "free_tier", "requires_card", "source_count", "last_seen")
         for row in rows:
-            sources = sorted(set(row['sources'].split(',')))
+            sources = sorted(set(s for s in (row["sources"] or "").split(",") if s))
             if source and source not in sources:
                 continue
+            if category and row["category"] != category:
+                continue
+            if status and row["status"] != status:
+                continue
             obj = {k: row[k] for k in fields}
-            obj['sources'] = sources
-            target = (row['title'] + ' ' + row['description'] + ' ' + row['category']).lower()
-            score = sum(4 if w in row['title'].lower() else 1 if w in target else 0 for w in words)
-            if query.lower() in row['title'].lower():
-                score += 6
-            score += min(len(sources) - 1, 3)
-            obj['_score'] = score
+            obj["sources"] = sources
+            title_lower = row["title"].lower()
+            target = (row["title"] + " " + row["description"] + " " + row["category"]).lower()
+            url_lower = row["url"].lower()
+            score = 0
+            for term in terms:
+                if term in title_lower:
+                    score += 4
+                elif term in target:
+                    score += 1
+                elif term in url_lower:
+                    score += 1
+            if lower_query and lower_query in title_lower:
+                score += 8
+            elif lower_query and lower_query in target:
+                score += 3
+            score += 2 * min(len(sources) - 1, 3)
+            if row["status"] == "dead":
+                score -= 6
+            obj["_score"] = score
             found.append(obj)
-        found.sort(key=lambda x: (-x['_score'], x['title'].lower()))
-        for row in found[:limit]:
-            row.pop('_score', None)
+        if sort == "stars":
+            found.sort(key=lambda x: (-(x["github_stars"] if x["github_stars"] is not None else -1), -x["_score"], x["title"].lower()))
+        elif sort == "sources":
+            found.sort(key=lambda x: (-x["source_count"], -x["_score"], x["title"].lower()))
+        elif sort == "recent":
+            found.sort(key=lambda x: (-x["last_seen"], -x["_score"], x["title"].lower()))
+        elif sort == "title":
+            found.sort(key=lambda x: (x["title"].lower(), -x["_score"]))
+        else:
+            found.sort(key=lambda x: (-x["_score"], x["title"].lower()))
+        for row in found:
+            row.pop("_score", None)
         return found[:limit]
 
     def inspect(self, url: str) -> dict:

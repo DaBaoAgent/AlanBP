@@ -85,21 +85,22 @@ The MCP server uses local stdio. WAC-specific automatic registration is planned,
 
 | Tool | What it does |
 | --- | --- |
-| `search_resources` | Search indexed resources; filter by source |
-| `search_userscripts` | Query Greasy Fork, with local curated-list fallback |
+| `search_resources` | Search indexed resources; filter by source/category/status, sort by relevance/stars/sources/recent/title |
+| `search_userscripts` | Query Greasy Fork (cached when blocked), with local userscript-index fallback |
 | `inspect_resource` | Look up resource details and provenance |
 | `inspect_script` | Review script metadata and basic static warning signals |
 | `compare_resources` | Compare indexed candidates side by side |
 | `sync_sources` | Refresh selected directories |
 | `source_status` | Inspect index size, sync timestamps, and errors |
+| `check_resources` | Probe indexed links and record ok/dead/unknown |
 
-The Greasy Fork API may return HTTP 403 on some networks; Resource Radar reports this and can use the locally indexed Awesome Userscripts list instead.
+The Greasy Fork API may return HTTP 403 on some networks; Resource Radar then serves the last cached result with its age, and falls back to the local userscript index (ScriptCat, OpenUserJS, GitHub script repos, Awesome Userscripts).
 
 ## What's next?
 
-- More discovery sources: ScriptCat, OpenUserJS, HelloGitHub.
+- Public delivery: static search site, read-only JSON API, remote MCP (streamable HTTP).
+- Roll link health checks across the full index.
 - Better Chinese search, grouping, and result ranking.
-- GitHub activity, licensing, and link-status checks.
 - Verified WAC integration and end-to-end agent workflows.
 
 **Tell your agent what you want to do. Let it help you find the tools that already exist.**

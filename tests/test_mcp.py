@@ -15,7 +15,7 @@ class McpTests(unittest.TestCase):
                 tools = tool_list.tools if hasattr(tool_list, "tools") else tool_list
                 names = {t.name for t in tools}
                 expected = {"search_resources", "search_userscripts", "inspect_resource", "inspect_script",
-                            "compare_resources", "sync_sources", "source_status"}
+                            "compare_resources", "sync_sources", "source_status", "check_resources"}
                 self.assertTrue(expected.issubset(names), names)
                 result = await client.call_tool("source_status", {})
                 self.assertFalse(result.is_error)
