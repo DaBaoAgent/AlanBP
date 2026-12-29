@@ -194,22 +194,32 @@ $env:RESOURCE_RADAR_MCP_TOKEN = "换成足够长的随机串"
 
 ### 自动入库（默认）
 
-`.github/workflows/feedback.yml` 监听 `issues: [opened, labeled]`，只处理带 `submission` / `broken` 标签（或标题以 `[提交资源]` / `[失效反馈]` 开头）的表单 issue：普通 issue 直接跳过，已打 `ingested` 标签的不会重复触发。流程：
+`.github/workflows/feedback.yml` 只监听 `issues: [opened]`（Issue Forms 创建时已带上 `submission` / `broken` 标签；只监听 `opened` 避免 `opened` + `labeled` 两次 run 互相抢并发），只处理带 `submission` / `broken` 标签（或标题以 `[提交资源]` / `[失效反馈]` 开头）的表单 issue：普通 issue 直接跳过，已打 `ingested` 标签的也不会处理。流程：
 
-1. 检出仓库并 `pip install -e .`，用 `actions/cache/restore` 恢复 `resource-radar-db-` 前缀的索引缓存；
-2. 从 `github.event_path` 读取 issue 事件 JSON（不把 issue 正文拼进 shell），运行 `resource-radar ingest --issue-json <文件>`：解析 Issue Forms → 幂等写库 → 生成回复评论；
-3. 用 `actions/cache/save` 存回索引缓存；在 issue 上回帖结果（`created` / `updated` / `duplicate` / `marked_broken` / `not_indexed`，解析失败则回帖错误提示），成功处理的 issue 打 `ingested` 标签并关闭；解析失败的保持打开，修正链接后加任意标签即可重试；
-4. 索引确实变化时执行 `gh workflow run pages.yml` 触发站点重部署，否则等下一次 push 或每日 sync 自动带上。
+1. 检出仓库并 `pip install -e .`，用 `actions/cache/restore` 只读恢复 `resource-radar-db-` 前缀的索引缓存（本 workflow **不写缓存**，不再与 `pages.yml` / `sync.yml` 争抢可写状态）；
+2. 先按版本控制的反馈账本 `data/feedback.json` 对齐 DB（补齐历史提交 / 失效标记），再解析本次 issue；
+3. 从 `github.event_path` 读取 issue 事件 JSON（不把 issue 正文拼进 shell），运行 `resource-radar ingest --issue-json <文件> --ledger data/feedback.json`：解析 Issue Forms → 幂等写库 → 把本次反馈追加进账本 → 生成回复评论；
+4. 账本有变化时把 `data/feedback.json` 提交并 push 到 `main`；再在 issue 上回帖结果（`created` / `updated` / `duplicate` / `marked_broken` / `not_indexed`，解析失败则回帖错误提示），成功处理的 issue 打 `ingested` 标签并关闭；
+5. 账本有变化时执行 `gh workflow run pages.yml` 触发站点重部署（`GITHUB_TOKEN` 的 push 不会再触发 push workflow），pages 恢复缓存后会先按账本对齐 DB 再构建站点；即使缓存被覆盖，账本也会在每次 `sync` / `build-site` 时重新应用。
 
-权限只申请 `contents: read`、`issues: write`、`actions: write`（写缓存不需要 `contents: write`）。issue 内容视为不可信输入：链接只接受 http/https、最长 2048 字符、禁止空白与控制字符，字段截断后才写库。手动兜底可在 Actions 里对 `Ingest feedback issues` 执行 `workflow_dispatch` 并填写 `issue_number` 重跑。
+**为什么用账本**：索引数据库只存在于 Actions cache 里，多个 workflow 同时恢复/保存会互相覆盖（旧缓存跑完 save 成最新 key，把新写入的反馈冲掉）。把社区提交与失效报告落成仓库里受版本控制的 `data/feedback.json`（`key / kind / url / created_at / ref` + 表单字段，按 `sha256(kind|url)[:24]` 去重），让「反馈」成为可追溯的源代码状态：`resource-radar sync` 与 `build-site` 都会调用 `Catalog.apply_ledger()` 幂等补齐，并撤销账本里已经删除的反馈（清理测试数据只需从账本删掉对应条目，下一次 sync 会自动回滚 DB 里的 community 条目 / `broken_reports`）。
+
+权限：`contents: write`（提交账本）、`issues: write`（评论/标签/关闭）、`actions: write`（触发 pages 重部署）。issue 内容视为不可信输入：链接只接受 http/https、最长 2048 字符、禁止空白与控制字符，字段截断后才写库。手动兜底可在 Actions 里对 `Ingest feedback issues` 执行 `workflow_dispatch` 并填写 `issue_number` 重跑（会带 `--force` 绕过 `ingested` 闸门）。
+
+清理某条测试反馈：
+
+```powershell
+resource-radar ledger remove --url https://example.com/alanbp-smoke-test
+resource-radar sync        # 或等下一次 CI sync / pages 运行，自动撤销 DB 里的旧反馈
+```
 
 ### 手动兜底（本地）
 
-也可以把 issue 导出为 JSON 在本地处理：
+也可以把 issue 导出为 JSON 在本地处理（带上 `--ledger` 让账本同步更新，然后提交 `data/feedback.json`）：
 
 ```powershell
 gh issue view 123 --repo DaBaoAgent/AlanBP --json title,body,labels,url > issue.json
-.\.venv\Scripts\resource-radar.exe feedback --issue-json issue.json
+.\.venv\Scripts\resource-radar.exe feedback --issue-json issue.json --ledger data/feedback.json
 ```
 
 - 提交资源：以 `community` 来源幂等写入索引（同一 issue 重复处理返回 `duplicate`，不会重复建条目）；

@@ -5,7 +5,16 @@ import json
 import sys
 
 from .catalog import Catalog, SOURCES
-from .feedback import ingest_issue, parse_issue
+from .feedback import (
+    add_to_ledger,
+    default_ledger_path,
+    ingest_issue,
+    load_ledger,
+    parse_issue,
+    remove_from_ledger,
+)
+
+LEDGER_ACTIONS = ("created", "updated", "duplicate", "marked_broken", "not_indexed")
 
 
 def _write_text(path: str, text: str) -> None:
@@ -92,13 +101,20 @@ def build_parser() -> argparse.ArgumentParser:
     feedback.add_argument("--issue-json", required=True,
                           help="GitHub issue JSON 文件（也可为仅含 body 的 JSON 或 Markdown 正文；- 表示标准输入）")
     feedback.add_argument("--form", default="auto", choices=["auto", "submit", "broken"])
+    feedback.add_argument("--ledger", default="", help="反馈账本 JSON 路径（提供时先按账本对齐 DB，再把本次反馈记入账本）")
     ingest = sub.add_parser("ingest", help="自动入库：解析 GitHub issue 事件/JSON，幂等写库并生成评论（workflow 用）")
     ingest.add_argument("--issue-json", required=True,
                         help="GitHub issue 事件 JSON（含 issue 字段）或 issue JSON 文件；- 表示标准输入")
     ingest.add_argument("--form", default="auto", choices=["auto", "submit", "broken"])
     ingest.add_argument("--force", action="store_true", help="忽略 ingested 标签与表单闸门，强制处理")
+    ingest.add_argument("--ledger", default="", help="反馈账本 JSON 路径（先按账本对齐 DB，再把本次反馈记入账本）")
     ingest.add_argument("--result-out", default="", help="把处理结果 JSON 写到该文件")
     ingest.add_argument("--comment-out", default="", help="把回复 issue 的评论 Markdown 写到该文件")
+    ledger = sub.add_parser("ledger", help="查看或清理反馈账本（data/feedback.json）")
+    ledger.add_argument("action", choices=["list", "remove"])
+    ledger.add_argument("--url", default="", help="remove 时要清理的资源链接")
+    ledger.add_argument("--kind", default="", choices=["", "submit", "broken"])
+    ledger.add_argument("--path", default="", help="账本路径，默认 data/feedback.json（或 RESOURCE_RADAR_LEDGER）")
     score = sub.add_parser("score", help="重算全部资源的 0–100 质量评分")
     score.add_argument("--rank", type=int, default=10, help="输出前 N 条高分榜预览")
     return parser
@@ -164,23 +180,51 @@ def main():
                     raw = handle.read()
             try:
                 parsed = parse_issue(raw, form=args.form)
+                if args.ledger:
+                    try:
+                        cat.apply_ledger(load_ledger(args.ledger), prune=False)
+                    except ValueError as exc:
+                        print(f"警告：忽略无效账本：{exc}", file=sys.stderr)
                 result = cat.apply_feedback(parsed)
             except ValueError as exc:
                 print(f"处理 feedback 失败：{exc}", file=sys.stderr)
                 raise SystemExit(1)
             result["parsed"] = parsed
+            ledger_changed = False
+            if args.ledger and result.get("action") in LEDGER_ACTIONS:
+                ledger_changed = add_to_ledger(parsed, args.ledger)
+            result["ledger_changed"] = ledger_changed
         elif args.command == "ingest":
             if args.issue_json == "-":
                 raw = sys.stdin.read()
             else:
                 with open(args.issue_json, encoding="utf-8") as handle:
                     raw = handle.read()
+            if args.ledger:
+                try:
+                    cat.apply_ledger(load_ledger(args.ledger), prune=False)
+                except ValueError as exc:
+                    print(f"警告：忽略无效账本：{exc}", file=sys.stderr)
             result = ingest_issue(raw, cat, form=args.form, force=args.force)
             comment = result.pop("comment", "")
+            ledger_changed = False
+            if args.ledger and result.get("action") in LEDGER_ACTIONS and isinstance(result.get("parsed"), dict):
+                ledger_changed = add_to_ledger(result["parsed"], args.ledger)
+            result["ledger_changed"] = ledger_changed
             if args.result_out:
                 _write_text(args.result_out, json.dumps(result, ensure_ascii=False, indent=2) + "\n")
             if args.comment_out and comment:
                 _write_text(args.comment_out, comment)
+        elif args.command == "ledger":
+            ledger_path = args.path or default_ledger_path()
+            if args.action == "remove":
+                if not args.url:
+                    raise SystemExit("请用 --url 指定要清理的资源链接")
+                removed = remove_from_ledger(args.url, args.kind, ledger_path)
+                result = {"removed": removed, "ledger": ledger_path}
+            else:
+                entries = load_ledger(ledger_path)
+                result = {"count": len(entries), "ledger": ledger_path, "entries": entries}
         elif args.command == "score":
             result = cat.recompute_scores()
             result["top"] = [{"title": r["title"], "score": r["score"], "category": r["category"],

@@ -240,6 +240,8 @@ def build_site(db_path=None, out_dir: str | Path = "dist") -> dict:
 
     catalog = Catalog(db_path)
     try:
+        if db_path is None:
+            catalog.apply_ledger()
         if catalog.count():
             catalog.recompute_scores()
         stats = catalog.stats()

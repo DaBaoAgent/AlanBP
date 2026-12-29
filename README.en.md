@@ -118,22 +118,32 @@ Two GitHub Issue Forms live in `.github/ISSUE_TEMPLATE/`: `submit-resource.yml` 
 
 ### Automatic ingestion (default)
 
-`.github/workflows/feedback.yml` listens on `issues: [opened, labeled]` and only handles form issues labelled `submission` / `broken` (or titled with `[提交资源]` / `[失效反馈]`): plain issues are skipped, and issues already carrying the `ingested` label are never processed twice. The job:
+`.github/workflows/feedback.yml` listens on `issues: [opened]` only (Issue Forms apply their `submission` / `broken` labels at creation time, and listening on `opened` avoids the `opened` + `labeled` double run racing on the same concurrency group) and only handles form issues labelled `submission` / `broken` (or titled with `[提交资源]` / `[失效反馈]`); plain issues are skipped and issues already carrying the `ingested` label are never processed. The job:
 
-1. checks out the repo, runs `pip install -e .`, and restores the `resource-radar-db-` index cache with `actions/cache/restore`;
-2. reads the issue event JSON from `github.event_path` (never interpolating issue text into a shell), then runs `resource-radar ingest --issue-json <file>` to parse the form, write the index idempotently and render a reply comment;
-3. saves the index cache back with `actions/cache/save`, comments the outcome (`created` / `updated` / `duplicate` / `marked_broken` / `not_indexed`, or an error hint on invalid input), and labels + closes processed issues; issues with invalid input stay open and can be retried by adding any label once fixed;
-4. runs `gh workflow run pages.yml` to redeploy the site when the index actually changed (otherwise the next push or daily sync picks it up).
+1. checks out the repo, runs `pip install -e .`, and restores the `resource-radar-db-` index cache read-only with `actions/cache/restore` — this workflow never writes the cache, so it no longer competes with `pages.yml` / `sync.yml` over writable state;
+2. aligns the DB with the version-controlled feedback ledger `data/feedback.json` (replaying earlier submissions and broken flags), then parses the current issue;
+3. reads the issue event JSON from `github.event_path` (never interpolating issue text into a shell) and runs `resource-radar ingest --issue-json <file> --ledger data/feedback.json`, which parses the form, writes the index idempotently, appends the feedback to the ledger and renders a reply comment;
+4. commits and pushes `data/feedback.json` to `main` when the ledger changed, then comments the outcome (`created` / `updated` / `duplicate` / `marked_broken` / `not_indexed`, or an error hint on invalid input) and labels + closes processed issues;
+5. runs `gh workflow run pages.yml` when the ledger changed (pushes made with `GITHUB_TOKEN` do not trigger push workflows); the pages run restores the cache, re-applies the ledger to the DB and rebuilds the site — even if the cache is overwritten, the ledger is re-applied on every `sync` / `build-site`.
 
-Permissions are limited to `contents: read`, `issues: write` and `actions: write` (cache writes need no `contents: write`). Issue content is treated as untrusted input: links must be http/https, at most 2048 characters, with no whitespace or control characters, and all fields are truncated before storing. For a manual retry, run `Ingest feedback issues` via `workflow_dispatch` with an `issue_number`.
+**Why a ledger**: the index database only lives in the Actions cache, and concurrent workflows restoring/saving it overwrite each other (an older cache finishing later saves the newest key and wipes freshly ingested feedback). Keeping community submissions and broken reports in the repo-tracked `data/feedback.json` (`key / kind / url / created_at / ref` plus the form fields, de-duplicated by `sha256(kind|url)[:24]`) makes feedback traceable source-of-truth state: `resource-radar sync` and `build-site` call `Catalog.apply_ledger()`, which idempotently re-applies entries and reverts feedback removed from the ledger (to clean up a test entry, delete it from the ledger and the next sync rolls the DB back).
+
+Permissions: `contents: write` (ledger commit), `issues: write` (comment/label/close) and `actions: write` (dispatch pages). Issue content is treated as untrusted input: links must be http/https, at most 2048 characters, with no whitespace or control characters, and all fields are truncated before storing. For a manual retry, run `Ingest feedback issues` via `workflow_dispatch` with an `issue_number` (passes `--force` to bypass the `ingested` gate).
+
+Cleaning a test feedback entry:
+
+```powershell
+resource-radar ledger remove --url https://example.com/alanbp-smoke-test
+resource-radar sync        # or wait for the next CI sync / pages run to revert the stale DB feedback
+```
 
 ### Manual fallback (local)
 
-Issues can still be exported and ingested locally:
+Issues can still be exported and ingested locally (pass `--ledger` so the ledger is updated too, then commit `data/feedback.json`):
 
 ```powershell
 gh issue view 123 --repo DaBaoAgent/AlanBP --json title,body,labels,url > issue.json
-.\.venv\Scripts\resource-radar.exe feedback --issue-json issue.json
+.\.venv\Scripts\resource-radar.exe feedback --issue-json issue.json --ledger data/feedback.json
 ```
 
 - Submissions are added under the `community` source; replaying the same issue returns `duplicate` and creates nothing twice.

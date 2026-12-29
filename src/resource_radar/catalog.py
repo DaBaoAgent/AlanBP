@@ -15,6 +15,7 @@ from urllib.parse import urlsplit
 
 import requests
 
+from .feedback import LEDGER_FIELDS, load_ledger
 from .score import is_blocked_for_ranking, score_resource
 from .parsers import (
     TAXONOMY,
@@ -632,6 +633,7 @@ class Catalog:
                     self.db.execute("""INSERT INTO source_runs(source,error) VALUES(?,?)
                         ON CONFLICT(source) DO UPDATE SET error=excluded.error""", (name, error))
                 result.append({"source": name, "error": error, "preserved_existing": True})
+        self.apply_ledger()
         self.reclassify()
         self.recompute_scores()
         return result
@@ -926,7 +928,7 @@ class Catalog:
         row = self.db.execute("SELECT * FROM feedback WHERE key=?", (key,)).fetchone()
         return dict(row) if row else None
 
-    def apply_feedback(self, feedback: dict) -> dict:
+    def apply_feedback(self, feedback: dict, recompute: bool = True) -> dict:
         """Apply one parsed issue form idempotently: submit -> community resource, broken -> flag."""
         kind = feedback.get("kind")
         url = canonicalize(feedback.get("url", ""))
@@ -960,7 +962,8 @@ class Catalog:
                 self.db.execute(
                     "INSERT INTO feedback(key, kind, url, resource_id, issue_ref, payload, created_at) "
                     "VALUES(?,?,?,?,?,?,?)", (key, kind, url, rid, issue_ref, payload, stamp))
-            self.recompute_scores()
+            if recompute:
+                self.recompute_scores()
             return {"action": "updated" if had else "created", "kind": kind, "key": key,
                     "url": url, "resource_id": rid, "title": title}
         row = self.db.execute("SELECT id, status, broken_reports FROM resources WHERE url=?", (url,)).fetchone()
@@ -980,9 +983,67 @@ class Catalog:
             self.db.execute(
                 "INSERT INTO feedback(key, kind, url, resource_id, issue_ref, payload, created_at) "
                 "VALUES(?,?,?,?,?,?,?)", (key, kind, url, rid, issue_ref, payload, stamp))
-        self.recompute_scores()
+        if recompute:
+            self.recompute_scores()
         return {"action": action, "kind": kind, "key": key, "url": url, "resource_id": rid,
                 "symptom": feedback.get("symptom") or "", "broken_reports": reports}
+
+    def _revert_feedback(self, row) -> None:
+        """撤销一条不再存在于账本里的反馈（账本被删除的条目 / 清理测试数据）。"""
+        rid = row["resource_id"] or ""
+        with self.db:
+            if row["kind"] == "submit" and rid:
+                self.db.execute("DELETE FROM occurrences WHERE resource_id=? AND source=?",
+                                (rid, COMMUNITY_SOURCE))
+                remaining = self.db.execute(
+                    "SELECT count(*) FROM occurrences WHERE resource_id=?", (rid,)).fetchone()[0]
+                if remaining == 0:
+                    self.db.execute("DELETE FROM resources WHERE id=?", (rid,))
+                else:
+                    self.db.execute("UPDATE resources SET source_count=? WHERE id=?", (remaining, rid))
+            elif row["kind"] == "broken" and rid:
+                res = self.db.execute("SELECT status, broken_reports FROM resources WHERE id=?",
+                                      (rid,)).fetchone()
+                if res:
+                    reports = max(0, int(res["broken_reports"] or 0) - 1)
+                    status = res["status"]
+                    if status == "reported_broken" and reports == 0:
+                        status = "unknown"
+                    self.db.execute("UPDATE resources SET broken_reports=?, status=? WHERE id=?",
+                                    (reports, status, rid))
+            self.db.execute("DELETE FROM feedback WHERE key=?", (row["key"],))
+
+    def apply_ledger(self, entries: list[dict] | None = None, prune: bool = True) -> dict:
+        """以版本控制的 data/feedback.json 账本为准对齐 DB：补齐缺失条目，删除账本里已撤销的反馈。"""
+        if entries is None:
+            entries = load_ledger()
+        keys = set()
+        applied = 0
+        for entry in entries:
+            kind = entry.get("kind")
+            url = canonicalize(entry.get("url") or "")
+            if kind not in ("submit", "broken") or not url:
+                continue
+            key = hashlib.sha256(f"{kind}|{url}".encode()).hexdigest()[:24]
+            keys.add(key)
+            if self.feedback_record(key):
+                continue
+            payload = {name: entry.get(name) or "" for name in LEDGER_FIELDS}
+            payload.update({"kind": kind, "url": url, "ref": entry.get("ref") or ""})
+            try:
+                self.apply_feedback(payload, recompute=False)
+                applied += 1
+            except ValueError:
+                continue
+        pruned = 0
+        if prune:
+            for row in self.db.execute("SELECT key, kind, resource_id FROM feedback").fetchall():
+                if row["key"] not in keys:
+                    self._revert_feedback(row)
+                    pruned += 1
+        if applied or pruned:
+            self.recompute_scores()
+        return {"applied": applied, "pruned": pruned, "entries": len(keys)}
 
     def search(self, query: str = "", source: str = "", limit: int = 10,
                category: str = "", status: str = "", sort: str = "relevance",

@@ -11,9 +11,15 @@ GitHub Issue Forms 渲染出的正文是多个 `### 字段名\n\n值` 片段；�
 
 from __future__ import annotations
 
+import hashlib
 import json
+import os
 import re
+import time
+from pathlib import Path
 from urllib.parse import urlsplit
+
+from .parsers import canonicalize
 
 NO_RESPONSE = "_no response_"
 INGEST_LABEL = "ingested"
@@ -21,6 +27,10 @@ MAX_URL_LENGTH = 2048
 MAX_TITLE_LENGTH = 200
 MAX_TEXT_LENGTH = 1000
 SCHEME_RE = re.compile(r"^[a-zA-Z][a-zA-Z0-9+.-]*:")
+LEDGER_VERSION = 1
+DEFAULT_LEDGER = "data/feedback.json"
+LEDGER_ENV = "RESOURCE_RADAR_LEDGER"
+LEDGER_FIELDS = ("title", "raw_title", "description", "free_tier", "origin", "symptom", "category")
 
 HEADING_ALIASES = {
     "资源名称": "title", "名称": "title", "resource name": "title", "name": "title",
@@ -219,7 +229,8 @@ def render_comment(result: dict) -> str:
     else:
         lines = ["ℹ️ 反馈已处理。"]
     lines += ["", "---", "由 Resource Radar 自动入库 workflow 处理；"
-              "如结果有误，维护者可移除 `ingested` 标签后手动重跑或执行 `resource-radar feedback`。"]
+              "如结果有误，维护者可重跑 `Ingest feedback issues`（workflow_dispatch）"
+              "或编辑 `data/feedback.json` 账本后由下一次 sync 自动对齐。"]
     return "\n".join(lines) + "\n"
 
 
@@ -236,3 +247,69 @@ def ingest_issue(raw, catalog, form: str = "auto", force: bool = False) -> dict:
         result = {"action": "error", "error": str(exc)}
     result["comment"] = render_comment(result)
     return result
+
+
+def default_ledger_path() -> str:
+    return os.environ.get(LEDGER_ENV) or DEFAULT_LEDGER
+
+
+def load_ledger(path: str | Path | None = None) -> list[dict]:
+    """读取受版本控制的反馈账本（data/feedback.json）；文件不存在返回空列表，JSON 损坏抛 ValueError。"""
+    ledger = Path(path or default_ledger_path())
+    if not ledger.is_file():
+        return []
+    try:
+        data = json.loads(ledger.read_text(encoding="utf-8"))
+    except ValueError as exc:
+        raise ValueError(f"反馈账本 {ledger} 不是有效的 JSON：{exc}") from exc
+    if isinstance(data, dict):
+        data = data.get("entries") or []
+    if not isinstance(data, list):
+        return []
+    return [entry for entry in data
+            if isinstance(entry, dict) and entry.get("kind") in ("submit", "broken") and entry.get("url")]
+
+
+def write_ledger(entries: list[dict], path: str | Path | None = None) -> None:
+    ledger = Path(path or default_ledger_path())
+    ledger.parent.mkdir(parents=True, exist_ok=True)
+    body = json.dumps({"version": LEDGER_VERSION, "entries": entries}, ensure_ascii=False, indent=2) + "\n"
+    with open(ledger, "w", encoding="utf-8", newline="\n") as handle:
+        handle.write(body)
+
+
+def add_to_ledger(feedback: dict, path: str | Path | None = None) -> bool:
+    """把一条反馈记入账本（按 kind|url 去重）；有新增返回 True。"""
+    kind = feedback.get("kind") or ""
+    url = canonicalize(feedback.get("url") or "")
+    if kind not in ("submit", "broken") or not url:
+        return False
+    key = hashlib.sha256(f"{kind}|{url}".encode()).hexdigest()[:24]
+    entries = load_ledger(path)
+    if any(entry.get("key") == key for entry in entries):
+        return False
+    record = {"key": key, "kind": kind, "url": url, "created_at": int(time.time()),
+              "ref": (feedback.get("ref") or "")[:300]}
+    for name in LEDGER_FIELDS:
+        value = (feedback.get(name) or "").strip()
+        if value:
+            record[name] = value[:MAX_TITLE_LENGTH if name in ("title", "raw_title") else MAX_TEXT_LENGTH]
+    entries.append(record)
+    entries.sort(key=lambda entry: (entry.get("created_at") or 0, entry.get("key") or ""))
+    write_ledger(entries, path)
+    return True
+
+
+def remove_from_ledger(url: str, kind: str = "", path: str | Path | None = None) -> int:
+    """从账本删除某个链接的反馈（清理测试数据用），返回删除条数。"""
+    target = canonicalize(url or "")
+    if not target:
+        return 0
+    entries = load_ledger(path)
+    kept = [entry for entry in entries
+            if not (canonicalize(entry.get("url") or "") == target
+                    and (not kind or entry.get("kind") == kind))]
+    removed = len(entries) - len(kept)
+    if removed:
+        write_ledger(kept, path)
+    return removed
