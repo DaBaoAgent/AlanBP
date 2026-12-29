@@ -13,6 +13,15 @@
       "free_tier": "测试",
       "origin": "smoke test",
       "category": "api"
+    },
+    {
+      "key": "1e0a519171604178d61f7bbf",
+      "kind": "broken",
+      "url": "https://example.com/alanbp-smoke-test",
+      "created_at": 1798544676,
+      "ref": "https://github.com/DaBaoAgent/AlanBP/issues/3",
+      "raw_title": "[失效反馈] AlanBP 自动入库测试 2",
+      "symptom": "第二轮自动入库测试：验证账本内的社区条目能被失效反馈命中"
     }
   ]
 }
