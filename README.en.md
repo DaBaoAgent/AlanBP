@@ -114,17 +114,31 @@ Every resource gets a `score` (implemented in `src/resource_radar/score.py`; the
 
 ## Crowdsourced submissions and broken-link reports
 
-Two GitHub Issue Forms live in `.github/ISSUE_TEMPLATE/`: `submit-resource.yml` (name, URL, category, one-line description, free-tier note, optional origin) and `report-broken.yml` (URL, symptom). Every detail page links to prefilled issues (`issues/new?template=...&title=...&url=...&body=...`). Maintainers export an issue and ingest it idempotently:
+Two GitHub Issue Forms live in `.github/ISSUE_TEMPLATE/`: `submit-resource.yml` (name, URL, category, one-line description, free-tier note, optional origin) and `report-broken.yml` (URL, symptom). Every detail page links to prefilled issues (`issues/new?template=...&title=...&url=...&body=...`).
+
+### Automatic ingestion (default)
+
+`.github/workflows/feedback.yml` listens on `issues: [opened, labeled]` and only handles form issues labelled `submission` / `broken` (or titled with `[提交资源]` / `[失效反馈]`): plain issues are skipped, and issues already carrying the `ingested` label are never processed twice. The job:
+
+1. checks out the repo, runs `pip install -e .`, and restores the `resource-radar-db-` index cache with `actions/cache/restore`;
+2. reads the issue event JSON from `github.event_path` (never interpolating issue text into a shell), then runs `resource-radar ingest --issue-json <file>` to parse the form, write the index idempotently and render a reply comment;
+3. saves the index cache back with `actions/cache/save`, comments the outcome (`created` / `updated` / `duplicate` / `marked_broken` / `not_indexed`, or an error hint on invalid input), and labels + closes processed issues; issues with invalid input stay open and can be retried by adding any label once fixed;
+4. runs `gh workflow run pages.yml` to redeploy the site when the index actually changed (otherwise the next push or daily sync picks it up).
+
+Permissions are limited to `contents: read`, `issues: write` and `actions: write` (cache writes need no `contents: write`). Issue content is treated as untrusted input: links must be http/https, at most 2048 characters, with no whitespace or control characters, and all fields are truncated before storing. For a manual retry, run `Ingest feedback issues` via `workflow_dispatch` with an `issue_number`.
+
+### Manual fallback (local)
+
+Issues can still be exported and ingested locally:
 
 ```powershell
 gh issue view 123 --repo DaBaoAgent/AlanBP --json title,body,labels,url > issue.json
-.\.venv\Scriptsesource-radar.exe feedback --issue-json issue.json
+.\.venv\Scripts\resource-radar.exe feedback --issue-json issue.json
 ```
 
 - Submissions are added under the `community` source; replaying the same issue returns `duplicate` and creates nothing twice.
 - Broken reports flip the resource to `reported_broken` and bump `broken_reports` once per issue (unknown URLs are only logged in the `feedback` table).
 - All reports are stored in the `feedback` table; `--form submit|broken` forces the kind (auto-detected from title, labels or fields by default).
-- No auto-write workflow is enabled: maintainers run the command manually and open a PR, so Actions need no extra write permissions.
 
 ## Connect your agent
 

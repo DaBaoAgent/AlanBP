@@ -1,0 +1,142 @@
+name: Ingest feedback issues
+
+on:
+  issues:
+    types: [opened, labeled]
+  workflow_dispatch:
+    inputs:
+      issue_number:
+        description: "要重新处理的 issue 编号（手动兜底）"
+        required: true
+
+permissions:
+  contents: read
+  issues: write
+  actions: write
+
+concurrency:
+  group: resource-radar-db
+  cancel-in-progress: false
+
+jobs:
+  ingest:
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.issue.pull_request == null &&
+       !contains(github.event.issue.labels.*.name, 'ingested') &&
+       (contains(github.event.issue.labels.*.name, 'submission') ||
+        contains(github.event.issue.labels.*.name, 'broken') ||
+        startsWith(github.event.issue.title, '[提交资源]') ||
+        startsWith(github.event.issue.title, '[失效反馈]')))
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+      - name: Install
+        run: python -m pip install -e .
+      - name: Restore index state
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/resource-radar
+          key: resource-radar-db-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            resource-radar-db-
+      - name: Resolve issue payload
+        id: payload
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          EVENT_PATH: ${{ github.event_path }}
+          MANUAL_ISSUE: ${{ inputs.issue_number }}
+          ISSUE_FILE: ${{ runner.temp }}/feedback-issue.json
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            gh issue view "$MANUAL_ISSUE" --repo "$GITHUB_REPOSITORY" \
+              --json title,body,labels,url,number > "$ISSUE_FILE"
+          else
+            cp "$EVENT_PATH" "$ISSUE_FILE"
+          fi
+          echo "file=$ISSUE_FILE" >> "$GITHUB_OUTPUT"
+      - name: Apply feedback
+        id: apply
+        shell: bash
+        env:
+          RESOURCE_RADAR_DB: ${{ runner.temp }}/resource-radar/index.sqlite3
+          ISSUE_FILE: ${{ steps.payload.outputs.file }}
+          RESULT_FILE: ${{ runner.temp }}/feedback-result.json
+          COMMENT_FILE: ${{ runner.temp }}/feedback-comment.md
+          FORCE: ${{ github.event_name == 'workflow_dispatch' && '--force' || '' }}
+        run: |
+          python -m resource_radar.cli ingest --issue-json "$ISSUE_FILE" \
+            --result-out "$RESULT_FILE" --comment-out "$COMMENT_FILE" $FORCE
+      - name: Read ingest result
+        id: result
+        if: always()
+        shell: bash
+        env:
+          RESULT_FILE: ${{ runner.temp }}/feedback-result.json
+        run: |
+          action=""
+          if [ -f "$RESULT_FILE" ]; then
+            action=$(jq -r '.action // ""' "$RESULT_FILE")
+          fi
+          echo "action=$action" >> "$GITHUB_OUTPUT"
+          case "$action" in
+            created|updated|duplicate|marked_broken|not_indexed)
+              echo "processed=true" >> "$GITHUB_OUTPUT" ;;
+            *)
+              echo "processed=false" >> "$GITHUB_OUTPUT" ;;
+          esac
+          case "$action" in
+            created|updated|marked_broken|not_indexed)
+              echo "changed=true" >> "$GITHUB_OUTPUT" ;;
+            *)
+              echo "changed=false" >> "$GITHUB_OUTPUT" ;;
+          esac
+      - name: Detect index file
+        id: index-db
+        if: always()
+        shell: bash
+        run: |
+          if [ -f "${{ runner.temp }}/resource-radar/index.sqlite3" ]; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+            ls -lh "${{ runner.temp }}/resource-radar/index.sqlite3"
+          fi
+      - name: Save index state
+        if: always() && steps.result.outputs.changed == 'true' && steps.index-db.outputs.exists == 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/resource-radar
+          key: resource-radar-db-${{ github.run_id }}-${{ github.run_attempt }}
+      - name: Comment result on issue
+        if: always() && steps.result.outputs.action != '' && steps.result.outputs.action != 'ignored'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ISSUE_NUMBER: ${{ github.event.issue.number || inputs.issue_number }}
+          COMMENT_FILE: ${{ runner.temp }}/feedback-comment.md
+        run: |
+          if [ -s "$COMMENT_FILE" ]; then
+            gh issue comment "$ISSUE_NUMBER" --repo "$GITHUB_REPOSITORY" --body-file "$COMMENT_FILE"
+          fi
+      - name: Label and close issue
+        if: steps.result.outputs.processed == 'true'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ISSUE_NUMBER: ${{ github.event.issue.number || inputs.issue_number }}
+        run: |
+          gh label create ingested --repo "$GITHUB_REPOSITORY" --color 0E8A16 \
+            --description "已由自动入库 workflow 处理" 2>/dev/null || true
+          gh issue edit "$ISSUE_NUMBER" --repo "$GITHUB_REPOSITORY" --add-label ingested
+          gh issue close "$ISSUE_NUMBER" --repo "$GITHUB_REPOSITORY" --reason completed
+      - name: Trigger site deploy
+        if: steps.result.outputs.changed == 'true'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run pages.yml --repo "$GITHUB_REPOSITORY" --ref main

@@ -6,7 +6,7 @@ body:
   - type: markdown
     attributes:
       value: |
-        请尽量填写完整；提交后会由维护者用 `resource-radar feedback --issue-json` 幂等写入索引（来源记 `community`）。
+        请尽量填写完整；提交后由 GitHub Actions 自动幂等写入索引（来源记 `community`），并在本 issue 回复入库结果。
         请只提供标题 + 链接 + 简介 + 出处，不要粘贴大段受版权保护的正文。
   - type: input
     id: title

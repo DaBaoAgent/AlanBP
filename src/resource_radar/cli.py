@@ -5,7 +5,12 @@ import json
 import sys
 
 from .catalog import Catalog, SOURCES
-from .feedback import parse_issue
+from .feedback import ingest_issue, parse_issue
+
+
+def _write_text(path: str, text: str) -> None:
+    with open(path, "w", encoding="utf-8", newline="\n") as handle:
+        handle.write(text)
 
 
 def _serve(args) -> None:
@@ -87,6 +92,13 @@ def build_parser() -> argparse.ArgumentParser:
     feedback.add_argument("--issue-json", required=True,
                           help="GitHub issue JSON 文件（也可为仅含 body 的 JSON 或 Markdown 正文；- 表示标准输入）")
     feedback.add_argument("--form", default="auto", choices=["auto", "submit", "broken"])
+    ingest = sub.add_parser("ingest", help="自动入库：解析 GitHub issue 事件/JSON，幂等写库并生成评论（workflow 用）")
+    ingest.add_argument("--issue-json", required=True,
+                        help="GitHub issue 事件 JSON（含 issue 字段）或 issue JSON 文件；- 表示标准输入")
+    ingest.add_argument("--form", default="auto", choices=["auto", "submit", "broken"])
+    ingest.add_argument("--force", action="store_true", help="忽略 ingested 标签与表单闸门，强制处理")
+    ingest.add_argument("--result-out", default="", help="把处理结果 JSON 写到该文件")
+    ingest.add_argument("--comment-out", default="", help="把回复 issue 的评论 Markdown 写到该文件")
     score = sub.add_parser("score", help="重算全部资源的 0–100 质量评分")
     score.add_argument("--rank", type=int, default=10, help="输出前 N 条高分榜预览")
     return parser
@@ -150,9 +162,25 @@ def main():
             else:
                 with open(args.issue_json, encoding="utf-8") as handle:
                     raw = handle.read()
-            parsed = parse_issue(raw, form=args.form)
-            result = cat.apply_feedback(parsed)
+            try:
+                parsed = parse_issue(raw, form=args.form)
+                result = cat.apply_feedback(parsed)
+            except ValueError as exc:
+                print(f"处理 feedback 失败：{exc}", file=sys.stderr)
+                raise SystemExit(1)
             result["parsed"] = parsed
+        elif args.command == "ingest":
+            if args.issue_json == "-":
+                raw = sys.stdin.read()
+            else:
+                with open(args.issue_json, encoding="utf-8") as handle:
+                    raw = handle.read()
+            result = ingest_issue(raw, cat, form=args.form, force=args.force)
+            comment = result.pop("comment", "")
+            if args.result_out:
+                _write_text(args.result_out, json.dumps(result, ensure_ascii=False, indent=2) + "\n")
+            if args.comment_out and comment:
+                _write_text(args.comment_out, comment)
         elif args.command == "score":
             result = cat.recompute_scores()
             result["top"] = [{"title": r["title"], "score": r["score"], "category": r["category"],

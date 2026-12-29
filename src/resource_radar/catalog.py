@@ -964,6 +964,7 @@ class Catalog:
             return {"action": "updated" if had else "created", "kind": kind, "key": key,
                     "url": url, "resource_id": rid, "title": title}
         row = self.db.execute("SELECT id, status, broken_reports FROM resources WHERE url=?", (url,)).fetchone()
+        reports = 0
         with self.db:
             if row:
                 new_status = row["status"] if row["status"] == "dead" else "reported_broken"
@@ -971,6 +972,7 @@ class Catalog:
                     "UPDATE resources SET broken_reports=COALESCE(broken_reports,0)+1, status=? WHERE id=?",
                     (new_status, row["id"]))
                 rid = row["id"]
+                reports = int(row["broken_reports"] or 0) + 1
                 action = "marked_broken"
             else:
                 rid = ""
@@ -980,7 +982,7 @@ class Catalog:
                 "VALUES(?,?,?,?,?,?,?)", (key, kind, url, rid, issue_ref, payload, stamp))
         self.recompute_scores()
         return {"action": action, "kind": kind, "key": key, "url": url, "resource_id": rid,
-                "symptom": feedback.get("symptom") or ""}
+                "symptom": feedback.get("symptom") or "", "broken_reports": reports}
 
     def search(self, query: str = "", source: str = "", limit: int = 10,
                category: str = "", status: str = "", sort: str = "relevance",

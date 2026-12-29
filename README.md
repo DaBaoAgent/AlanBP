@@ -159,7 +159,7 @@ curl "http://127.0.0.1:8765/api/stats"
 ```powershell
 # 公网部署示例：启用 token 并只监听本机，由 HTTPS 反向代理转发
 $env:RESOURCE_RADAR_MCP_TOKEN = "换成足够长的随机串"
-.\.venv\Scriptsesource-radar.exe mcp-http --host 127.0.0.1 --port 8000 --path /mcp
+.\.venv\Scripts\resource-radar.exe mcp-http --host 127.0.0.1 --port 8000 --path /mcp
 ```
 
 公网暴露时请务必：设置 `RESOURCE_RADAR_MCP_TOKEN`，放在 HTTPS 反向代理（Nginx / Caddy / Cloudflare Tunnel）之后，并透传 `Authorization` 请求头；`/health` 可留给监控探活。服务本身只读索引，不执行、不安装任何脚本。
@@ -190,17 +190,31 @@ $env:RESOURCE_RADAR_MCP_TOKEN = "换成足够长的随机串"
 - `submit-resource.yml`：提交资源（资源名称、资源链接、分类、一句话描述、免费额度说明、可选来源）；
 - `report-broken.yml`：失效反馈（资源链接、发生了什么）。
 
-站点每个资源详情页都有「报告失效」「提交新资源」按钮，指向 `DaBaoAgent/AlanBP` 的预填 issue 模板（`issues/new?template=...&title=...&url=...&body=...`）。维护者处理时把 issue 导出为 JSON 再运行：
+站点每个资源详情页都有「报告失效」「提交新资源」按钮，指向 `DaBaoAgent/AlanBP` 的预填 issue 模板（`issues/new?template=...&title=...&url=...&body=...`）。
+
+### 自动入库（默认）
+
+`.github/workflows/feedback.yml` 监听 `issues: [opened, labeled]`，只处理带 `submission` / `broken` 标签（或标题以 `[提交资源]` / `[失效反馈]` 开头）的表单 issue：普通 issue 直接跳过，已打 `ingested` 标签的不会重复触发。流程：
+
+1. 检出仓库并 `pip install -e .`，用 `actions/cache/restore` 恢复 `resource-radar-db-` 前缀的索引缓存；
+2. 从 `github.event_path` 读取 issue 事件 JSON（不把 issue 正文拼进 shell），运行 `resource-radar ingest --issue-json <文件>`：解析 Issue Forms → 幂等写库 → 生成回复评论；
+3. 用 `actions/cache/save` 存回索引缓存；在 issue 上回帖结果（`created` / `updated` / `duplicate` / `marked_broken` / `not_indexed`，解析失败则回帖错误提示），成功处理的 issue 打 `ingested` 标签并关闭；解析失败的保持打开，修正链接后加任意标签即可重试；
+4. 索引确实变化时执行 `gh workflow run pages.yml` 触发站点重部署，否则等下一次 push 或每日 sync 自动带上。
+
+权限只申请 `contents: read`、`issues: write`、`actions: write`（写缓存不需要 `contents: write`）。issue 内容视为不可信输入：链接只接受 http/https、最长 2048 字符、禁止空白与控制字符，字段截断后才写库。手动兜底可在 Actions 里对 `Ingest feedback issues` 执行 `workflow_dispatch` 并填写 `issue_number` 重跑。
+
+### 手动兜底（本地）
+
+也可以把 issue 导出为 JSON 在本地处理：
 
 ```powershell
 gh issue view 123 --repo DaBaoAgent/AlanBP --json title,body,labels,url > issue.json
-.\.venv\Scriptsesource-radar.exe feedback --issue-json issue.json
+.\.venv\Scripts\resource-radar.exe feedback --issue-json issue.json
 ```
 
 - 提交资源：以 `community` 来源幂等写入索引（同一 issue 重复处理返回 `duplicate`，不会重复建条目）；
 - 失效反馈：把对应资源标为 `reported_broken` 并累加 `broken_reports`（同一 issue 重放不会重复计数；未收录的链接只记入 `feedback` 表）；
-- 所有反馈落在 `feedback` 表（`key / kind / url / resource_id / issue_ref / payload / created_at`），`--form submit|broken` 可强制指定类型，默认按标题 / 标签 / 字段自动识别；
-- 没有启用自动写库的 workflow：处理由维护者手动执行并提交 PR，避免给 Actions 额外写权限。
+- 所有反馈落在 `feedback` 表（`key / kind / url / resource_id / issue_ref / payload / created_at`），`--form submit|broken` 可强制指定类型，默认按标题 / 标签 / 字段自动识别。
 
 ## 接入 MCP
 
