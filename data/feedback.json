@@ -1,4 +1,18 @@
 {
   "version": 1,
-  "entries": []
+  "entries": [
+    {
+      "key": "5ffe8ef678ea902250a88ee0",
+      "kind": "submit",
+      "url": "https://example.com/alanbp-smoke-test",
+      "created_at": 1798544626,
+      "ref": "https://github.com/DaBaoAgent/AlanBP/issues/1",
+      "title": "AlanBP 自动入库测试资源",
+      "raw_title": "[提交资源] AlanBP 自动入库测试",
+      "description": "用于验证 Issue 自动入库的测试条目（可关闭）",
+      "free_tier": "测试",
+      "origin": "smoke test",
+      "category": "api"
+    }
+  ]
 }
