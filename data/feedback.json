@@ -1,27 +1,4 @@
 {
   "version": 1,
-  "entries": [
-    {
-      "key": "5ffe8ef678ea902250a88ee0",
-      "kind": "submit",
-      "url": "https://example.com/alanbp-smoke-test",
-      "created_at": 1798544626,
-      "ref": "https://github.com/DaBaoAgent/AlanBP/issues/1",
-      "title": "AlanBP 自动入库测试资源",
-      "raw_title": "[提交资源] AlanBP 自动入库测试",
-      "description": "用于验证 Issue 自动入库的测试条目（可关闭）",
-      "free_tier": "测试",
-      "origin": "smoke test",
-      "category": "api"
-    },
-    {
-      "key": "1e0a519171604178d61f7bbf",
-      "kind": "broken",
-      "url": "https://example.com/alanbp-smoke-test",
-      "created_at": 1798544676,
-      "ref": "https://github.com/DaBaoAgent/AlanBP/issues/3",
-      "raw_title": "[失效反馈] AlanBP 自动入库测试 2",
-      "symptom": "第二轮自动入库测试：验证账本内的社区条目能被失效反馈命中"
-    }
-  ]
+  "entries": []
 }
